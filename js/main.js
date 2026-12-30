@@ -45,7 +45,7 @@ let page = 'home';
 // ===== 游戏页布局：顶部状态栏 + 中央大舞台 + 底部标签与列表面板 =====
 const TOP_BAR_H = 90;
 const tabsLayoutH = 34;
-const listReservedH = 222; // 列表最小高度（6 行功法每行约 37px）
+const listReservedH = 240; // 列表预留高度（功法 6 行每行 40px，设施 5 行每行 48px）
 const footerH = 26;
 const listBottomPad = 4;
 const listGap = 6;
@@ -175,10 +175,10 @@ let activeSlider = null; // 当前拖动中的音量滑杆：'bgm' | 'sfx'
 let activeHelp = null; // 帮助弹层：'help' | 'privacy'
 let settingsReturnPage = 'home'; // 从哪个页面进入设置
 
-// 游戏页右上角「设置」按钮区域（主页与面容入口统一收进设置页）
+// 游戏页右上角「设置」按钮区域（左上角坐标，与绘制区域完全一致）
 const gameSettingsBtn = {
   x: screenW - 64,
-  y: 28,
+  y: 11,
   w: 56,
   h: 34
 };
@@ -319,12 +319,12 @@ function drawTop() {
   // 右上角「设置」按钮（返回主页、更换面容等入口已收进设置页）
   const sb = gameSettingsBtn;
   ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  ctx.fillRect(sb.x, sb.y - sb.h / 2, sb.w, sb.h);
+  ctx.fillRect(sb.x, sb.y, sb.w, sb.h);
   ctx.fillStyle = '#ddd';
   ctx.font = '14px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('设置', sb.x + sb.w / 2, sb.y);
+  ctx.fillText('设置', sb.x + sb.w / 2, sb.y + sb.h / 2);
 }
 
 // 获取当前境界对应的特效配置
@@ -1883,36 +1883,37 @@ function drawBuildings() {
     const canBuy = state.lingqi >= cost;
     const y = listLayout.top + i * rowH;
 
+    const cy = y + rowH / 2;
     ctx.fillStyle = '#fffaf0';
-    ctx.fillRect(left, y + 2, w, rowH - 8);
+    ctx.fillRect(left, y + 2, w, rowH - 4);
     ctx.strokeStyle = '#d9c7a3';
     ctx.lineWidth = 1;
-    ctx.strokeRect(left + 0.5, y + 2.5, w - 1, rowH - 9);
+    ctx.strokeRect(left + 0.5, y + 2.5, w - 1, rowH - 5);
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#3a2a1a';
     ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(b.name, left + 10, y + rowH / 2 - 9);
+    ctx.fillText(b.name, left + 10, cy - 9);
 
     ctx.fillStyle = '#8a7658';
     ctx.font = '11px sans-serif';
     ctx.fillText(
       '拥有 ' + owned + ' · 单个 +' + formatNum(b.baseRate) + ' · 合计 +' + formatNum(rate),
       left + 10,
-      y + rowH / 2 + 9
+      cy + 9
     );
 
-    const bw = 98;
-    const bh = Math.max(26, Math.min(32, rowH - 14));
+    const bw = 100;
+    const bh = 32;
     const bx = left + w - bw - 6;
-    const by = y + rowH / 2 - bh / 2;
+    const by = cy - bh / 2;
     ctx.fillStyle = canBuy ? '#d9922e' : '#c9bfae';
     ctx.fillRect(bx, by, bw, bh);
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 13px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('购买', bx + bw / 2, by + bh / 2 - 6);
+    ctx.fillText('购买', bx + bw / 2, by + bh / 2 - 7);
     ctx.font = '11px sans-serif';
     ctx.fillText(formatNum(cost) + ' 灵气', bx + bw / 2, by + bh / 2 + 8);
   }
@@ -1930,26 +1931,27 @@ function drawUpgrades() {
     const canBuy = !learned && state.lingqi >= up.cost;
     const y = listLayout.top + i * rowH;
 
+    const cy = y + rowH / 2;
     ctx.fillStyle = learned ? '#f0ead8' : '#fffaf0';
-    ctx.fillRect(left, y + 2, w, rowH - 8);
+    ctx.fillRect(left, y + 2, w, rowH - 4);
     ctx.strokeStyle = '#d9c7a3';
     ctx.lineWidth = 1;
-    ctx.strokeRect(left + 0.5, y + 2.5, w - 1, rowH - 9);
+    ctx.strokeRect(left + 0.5, y + 2.5, w - 1, rowH - 5);
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = learned ? '#8a7658' : '#3a2a1a';
     ctx.font = 'bold 14px sans-serif';
-    ctx.fillText(up.name, left + 10, y + rowH / 2 - 8);
+    ctx.fillText(up.name, left + 10, cy - 9);
 
     ctx.fillStyle = '#8a7658';
     ctx.font = '11px sans-serif';
-    ctx.fillText(up.desc, left + 10, y + rowH / 2 + 8);
+    ctx.fillText(up.desc, left + 10, cy + 9);
 
-    const bw = 96;
-    const bh = Math.max(22, Math.min(28, rowH - 12));
+    const bw = 98;
+    const bh = 30;
     const bx = left + w - bw - 6;
-    const by = y + rowH / 2 - bh / 2;
+    const by = cy - bh / 2;
     if (learned) {
       ctx.fillStyle = '#b8ad96';
       ctx.fillRect(bx, by, bw, bh);
@@ -1963,7 +1965,7 @@ function drawUpgrades() {
       ctx.fillStyle = '#fff';
       ctx.font = 'bold 12px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('学习', bx + bw / 2, by + bh / 2 - 5);
+      ctx.fillText('学习', bx + bw / 2, by + bh / 2 - 6);
       ctx.font = '10px sans-serif';
       ctx.fillText(formatNum(up.cost) + ' 灵气', bx + bw / 2, by + bh / 2 + 7);
     }
