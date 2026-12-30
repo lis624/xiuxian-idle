@@ -60,13 +60,13 @@ const scene = {
   cx: screenW / 2
 };
 scene.h = scene.bottom - scene.top;
-// 立绘尺寸：尽量铺满舞台高度与屏幕宽度（利用立绘上下透明留白做出越界取景）
-scene.size = Math.min(scene.h / 0.8, screenW * 0.96);
-// 立绘锚定在舞台垂直中央，形成居中视觉冲击
-scene.boxBottom = scene.top + scene.h / 2 + scene.size * 0.467;
+// 立绘尺寸：成人比例新立绘含石台莲座，顶部留白 10%、底部留白 8%，底部不遮挡提示文字
+scene.size = Math.min(scene.h / 0.88, screenW * 0.96);
+// 立绘锚定在舞台垂直中央，底部石台与提示文字留出间距
+scene.boxBottom = scene.top + scene.h / 2 + scene.size * 0.47;
 scene.boxTop = scene.boxBottom - scene.size;
-scene.headY = scene.boxTop + scene.size * 0.392;
-scene.cy = scene.boxTop + scene.size * 0.53;
+scene.headY = scene.boxTop + scene.size * 0.34;
+scene.cy = scene.boxTop + scene.size * 0.55;
 
 // 点击仙人时的缩放动画（1 为常态，按下瞬间缩到 0.93 后回弹）
 let pressScale = 1;
@@ -130,8 +130,12 @@ for (let i = 0; i < config.BUILDINGS.length; i++) {
 
 // ===== 方案B：融合式自定义面容 =====
 const FACE_KEY = 'xiuxian_custom_face_v1';
-// 512x512 立绘坐标系中的脸部贴图区域（与 Blender 渲染的立绘逐像素对齐）
-const FACE_PATCH = { x: 200, y: 160, size: 112 };
+// 512x512 立绘坐标系中的脸部贴图区域（与 v3 白发仙尊立绘逐像素对齐）
+const FACE_PATCH = { x: 206, y: 130, size: 100 };
+// 脸部椭圆半径占贴图区域的比例（适配成人比例窄脸）
+const FACE_ELLIPSE = { rxRatio: 0.32, ryRatio: 0.37 };
+// 眉心位置（立绘像素坐标）
+const FACE_MARK = { x: 256, y: 161 };
 const FACE_MARKS = [
   null,
   { inner: 'rgba(225, 250, 255, 0.95)', outer: 'rgba(99, 224, 255, 0)' },
@@ -161,12 +165,12 @@ let faceCanvas = null; // 离屏合成画布（照片 + 光影 + 刘海）
 let faceCtx = null;
 let faceScratch = null; // 离屏临时画布，用于读取光影层像素
 
-// 主页右上角「设置」按钮
+// 主页右上角齿轮「设置」按钮（圆形）
 const homeSettingsBtn = {
-  x: screenW - 72,
-  y: 26,
-  w: 56,
-  h: 30
+  x: screenW - 63,
+  y: 22,
+  w: 38,
+  h: 38
 };
 
 // ===== 设置页面状态 =====
@@ -175,12 +179,12 @@ let activeSlider = null; // 当前拖动中的音量滑杆：'bgm' | 'sfx'
 let activeHelp = null; // 帮助弹层：'help' | 'privacy'
 let settingsReturnPage = 'home'; // 从哪个页面进入设置
 
-// 游戏页右上角「设置」按钮区域（左上角坐标，与绘制区域完全一致）
+// 游戏页右上角齿轮「设置」按钮区域（圆形按钮外接矩形）
 const gameSettingsBtn = {
-  x: screenW - 64,
-  y: 11,
-  w: 56,
-  h: 34
+  x: screenW - 56,
+  y: 8,
+  w: 40,
+  h: 40
 };
 
 // 布局计算
@@ -311,20 +315,9 @@ function drawTop() {
   ctx.font = 'bold 28px sans-serif';
   ctx.fillText(formatNum(state.lingqi), 20, 62);
 
-  ctx.fillStyle = '#bbb';
-  ctx.font = '14px sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('每秒 +' + formatNum(stats.perSecond), screenW - 20, 64);
-
-  // 右上角「设置」按钮（返回主页、更换面容等入口已收进设置页）
+  // 右上角齿轮「设置」按钮（返回主页、更换面容等入口已收进设置页）
   const sb = gameSettingsBtn;
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  ctx.fillRect(sb.x, sb.y, sb.w, sb.h);
-  ctx.fillStyle = '#ddd';
-  ctx.font = '14px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('设置', sb.x + sb.w / 2, sb.y + sb.h / 2);
+  drawGearButton(sb.x + sb.w / 2, sb.y + sb.h / 2, Math.min(sb.w, sb.h) / 2);
 }
 
 // 获取当前境界对应的特效配置
@@ -522,8 +515,8 @@ function composeFacePatch() {
     }
     const cx = N / 2;
     const cy = N / 2;
-    const rx = N * (48 / 112); // 脸部椭圆横半径（对应立绘 48px）
-    const ry = N * (45 / 112); // 脸部椭圆纵半径（对应立绘 45px）
+    const rx = N * FACE_ELLIPSE.rxRatio; // 脸部椭圆横半径（对应立绘 32px）
+    const ry = N * FACE_ELLIPSE.ryRatio; // 脸部椭圆纵半径（对应立绘 37px）
     const SOLID = 0.8; // 80% 以内完全显示，外圈平滑羽化
     for (let y = 0; y < N; y++) {
       for (let x = 0; x < N; x++) {
@@ -560,7 +553,7 @@ function composeFacePatch() {
     fc.clearRect(0, 0, N, N);
     fc.save();
     fc.beginPath();
-    fc.ellipse(N / 2, N / 2, N * (48 / 112), N * (45 / 112), 0, 0, Math.PI * 2);
+    fc.ellipse(N / 2, N / 2, N * FACE_ELLIPSE.rxRatio, N * FACE_ELLIPSE.ryRatio, 0, 0, Math.PI * 2);
     fc.clip();
     fc.drawImage(facePhotoImg, dx, dy, dw, dh);
     fc.restore();
@@ -707,9 +700,9 @@ function drawImmortalSprite(cx, boxBottom, S, k, bobY, realmIdx) {
     // 境界灵印（眉心光点）绘制在面容之上
     const mark = FACE_MARKS[realmIdx];
     if (mark) {
-      const mx = spriteLeft + 256 * unit;
-      const my = spriteTop + 175 * unit;
-      const mr = 10 * unit;
+      const mx = spriteLeft + FACE_MARK.x * unit;
+      const my = spriteTop + FACE_MARK.y * unit;
+      const mr = 7 * unit;
       const mp = 0.82 + 0.18 * Math.sin(animTime * 2.6);
       ctx.save();
       ctx.translate(mx, my);
@@ -765,7 +758,7 @@ function getHomeLayout() {
   const reset = { x: W / 2 - 50, y: H - 66, w: 100, h: 26 };
   const infoY = primary.y - 34;
   const boxBottom = infoY - 14;
-  const S = Math.min(W * 0.8, (boxBottom - subY - 8) / 0.842, 310);
+  const S = Math.min(W * 0.8, (boxBottom - subY - 6) / 0.90, 300);
   return { titleY, subY, primary, face, reset, infoY, boxBottom, S };
 }
 
@@ -780,6 +773,56 @@ function hasSaveProgress() {
 
 function inRect(r, tx, ty) {
   return tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h;
+}
+
+// 齿轮图标（八齿 + 中心孔由调用方填充底色）
+function drawGear(cx, cy, r, color) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = color;
+  const teeth = 8;
+  for (let i = 0; i < teeth; i++) {
+    ctx.save();
+    ctx.rotate(i * Math.PI * 2 / teeth);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.22, -r * 0.62);
+    ctx.lineTo(r * 0.22, -r * 0.62);
+    ctx.lineTo(r * 0.15, -r * 1.32);
+    ctx.lineTo(-r * 0.15, -r * 1.32);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// 圆形齿轮设置按钮（主页与游戏页共用）
+function drawGearButton(cx, cy, R) {
+  // 底部投影
+  ctx.fillStyle = 'rgba(90, 60, 30, 0.16)';
+  ctx.beginPath();
+  ctx.arc(cx, cy + 1.5, R, 0, Math.PI * 2);
+  ctx.fill();
+  // 奶油色圆底
+  ctx.fillStyle = '#fffaf0';
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2);
+  ctx.stroke();
+  // 金棕色齿轮
+  drawGear(cx, cy, R * 0.50, '#b0812f');
+  // 中心孔
+  ctx.fillStyle = '#fffaf0';
+  ctx.beginPath();
+  ctx.arc(cx, cy, R * 0.21, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 // 远山剪影
@@ -823,6 +866,315 @@ function drawMist() {
   }
 }
 
+// ===== 休闲游戏风仙侠背景组件（主页与游戏页共用）=====
+// 飘落花瓣
+function drawPetal(x, y, s, rot, color, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, -s);
+  ctx.quadraticCurveTo(s * 0.95, -s * 0.25, 0, s);
+  ctx.quadraticCurveTo(-s * 0.95, -s * 0.25, 0, -s);
+  ctx.fill();
+  ctx.restore();
+}
+
+// 区域内漂落的花瓣场（t 为 0 时静止，用于省电模式）
+function drawSceneryPetals(W, top, bottom, count, seed, t) {
+  const span = bottom - top + 40;
+  for (let i = 0; i < count; i++) {
+    const ph = i * 1.618 + seed;
+    const fall = (t * (14 + (i % 3) * 6) + i * 53) % span;
+    const y = top - 20 + fall;
+    const baseX = (i * 97.3 + seed * 41) % W;
+    const sway = Math.sin(t * 0.8 + ph) * W * 0.06;
+    const x = ((baseX + sway) % W + W) % W;
+    const rot = t * (0.6 + (i % 4) * 0.25) + ph;
+    const s = 2.6 + (i % 3) * 1.1;
+    const col = i % 3 === 0 ? '#fff7f2' : (i % 3 === 1 ? '#f6d7d0' : '#f3e7cf');
+    drawPetal(x, y, s, rot, col, 0.55 + (i % 4) * 0.08);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 柔和云团
+function drawSoftCloud(x, y, rx, ry, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(1, ry / rx);
+  const g = ctx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
+  g.addColorStop(0, 'rgba(255,255,255,' + alpha.toFixed(3) + ')');
+  g.addColorStop(0.62, 'rgba(255,255,255,' + (alpha * 0.55).toFixed(3) + ')');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, rx, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCloudCluster(x, y, rx, ry, alpha) {
+  drawSoftCloud(x, y, rx, ry, alpha);
+  drawSoftCloud(x - rx * 0.55, y + ry * 0.15, rx * 0.62, ry * 0.78, alpha * 0.85);
+  drawSoftCloud(x + rx * 0.58, y + ry * 0.12, rx * 0.68, ry * 0.82, alpha * 0.85);
+}
+
+// 古风楼阁剪影（三层飞檐）
+function drawPagoda(x, baseY, s, color, alpha) {
+  ctx.save();
+  ctx.translate(x, baseY);
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  const tiers = [
+    { w: s * 0.54, h: s * 0.30 },
+    { w: s * 0.40, h: s * 0.27 },
+    { w: s * 0.27, h: s * 0.24 }
+  ];
+  let y = 0;
+  for (let i = 0; i < tiers.length; i++) {
+    const t = tiers[i];
+    const bodyW = t.w * 0.56;
+    ctx.fillRect(-bodyW / 2, y - t.h, bodyW, t.h);
+    const ry = y - t.h;
+    const rw = t.w * 0.62;
+    ctx.beginPath();
+    ctx.moveTo(-rw, ry + s * 0.02);
+    ctx.quadraticCurveTo(-rw * 0.6, ry - s * 0.01, -rw * 0.36, ry - s * 0.075);
+    ctx.lineTo(rw * 0.36, ry - s * 0.075);
+    ctx.quadraticCurveTo(rw * 0.6, ry - s * 0.01, rw, ry + s * 0.02);
+    ctx.quadraticCurveTo(rw * 0.45, ry + s * 0.035, bodyW / 2, ry + s * 0.02);
+    ctx.lineTo(-bodyW / 2, ry + s * 0.02);
+    ctx.quadraticCurveTo(-rw * 0.45, ry + s * 0.035, -rw, ry + s * 0.02);
+    ctx.closePath();
+    ctx.fill();
+    y = ry - s * 0.06;
+  }
+  ctx.fillRect(-s * 0.012, y - s * 0.10, s * 0.024, s * 0.10);
+  ctx.beginPath();
+  ctx.arc(0, y - s * 0.10, s * 0.026, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// 山间瀑布
+function drawWaterfall(x, yTop, yBottom, w, alpha, seed, t) {
+  const g = ctx.createLinearGradient(0, yTop, 0, yBottom);
+  g.addColorStop(0, 'rgba(255,255,255,' + (alpha * 0.22).toFixed(3) + ')');
+  g.addColorStop(0.28, 'rgba(255,255,255,' + alpha.toFixed(3) + ')');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x - w * 0.45, yTop);
+  ctx.lineTo(x + w * 0.45, yTop);
+  ctx.lineTo(x + w * 0.95, yBottom);
+  ctx.lineTo(x - w * 0.95, yBottom);
+  ctx.closePath();
+  ctx.fill();
+  if (t > 0) {
+    ctx.strokeStyle = 'rgba(255,255,255,' + (alpha * 0.7).toFixed(3) + ')';
+    ctx.lineWidth = Math.max(1, w * 0.16);
+    for (let k = 0; k < 2; k++) {
+      const ph = (t * 0.42 + seed + k * 0.5) % 1;
+      const sy = yTop + (yBottom - yTop) * ph;
+      ctx.beginPath();
+      ctx.moveTo(x - w * 0.2 + k * w * 0.36, sy);
+      ctx.lineTo(x - w * 0.24 + k * w * 0.36, sy + (yBottom - yTop) * 0.16);
+      ctx.stroke();
+    }
+  }
+}
+
+// 顶部悬挂灯笼（主页装饰）
+function drawLantern(x, topY, cordLen, s, swing) {
+  ctx.save();
+  ctx.translate(x, topY);
+  ctx.rotate(swing || 0);
+  ctx.strokeStyle = 'rgba(90, 70, 50, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, cordLen);
+  ctx.stroke();
+  const cy = cordLen + s * 0.62;
+  const glow = ctx.createRadialGradient(0, cy, 0, 0, cy, s * 2.1);
+  glow.addColorStop(0, 'rgba(255, 206, 120, 0.45)');
+  glow.addColorStop(1, 'rgba(255, 206, 120, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, cy, s * 2.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#c8402f';
+  ctx.beginPath();
+  ctx.ellipse(0, cy, s * 0.5, s * 0.62, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 214, 130, 0.85)';
+  ctx.beginPath();
+  ctx.ellipse(0, cy + s * 0.02, s * 0.25, s * 0.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#8a6a34';
+  ctx.fillRect(-s * 0.34, cordLen - s * 0.04, s * 0.68, s * 0.14);
+  ctx.fillRect(-s * 0.30, cordLen + s * 1.21, s * 0.60, s * 0.12);
+  ctx.strokeStyle = '#b98a3e';
+  ctx.lineWidth = Math.max(1, s * 0.08);
+  ctx.beginPath();
+  ctx.moveTo(0, cordLen + s * 1.33);
+  ctx.lineTo(0, cordLen + s * 1.86);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// 飞鸟
+function drawBird(x, y, s, flap, alpha) {
+  ctx.strokeStyle = 'rgba(104, 122, 140,' + alpha.toFixed(3) + ')';
+  ctx.lineWidth = 1.2;
+  const lift = s * (0.32 + 0.26 * Math.sin(flap));
+  ctx.beginPath();
+  ctx.moveTo(x - s, y);
+  ctx.quadraticCurveTo(x - s * 0.45, y - lift, x, y);
+  ctx.quadraticCurveTo(x + s * 0.45, y - lift, x + s, y);
+  ctx.stroke();
+}
+
+// 白色小花（主页角落装饰）
+function drawBlossom(x, y, r, seed, alpha) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = alpha;
+  for (let i = 0; i < 5; i++) {
+    ctx.save();
+    ctx.rotate(seed + i * Math.PI * 2 / 5);
+    ctx.fillStyle = i % 2 === 0 ? '#fffaf4' : '#f7e9e2';
+    ctx.beginPath();
+    ctx.ellipse(0, -r * 0.85, r * 0.42, r * 0.72, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.fillStyle = '#e8c66a';
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.24, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// 主页全屏背景：清晨仙山、瀑布楼阁、云海、灯笼、花枝与飘落花瓣
+function drawHomeBackdrop(fxOn) {
+  const W = screenW;
+  const H = screenH;
+  const t = fxOn ? animTime : 0;
+
+  // 天空渐变
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#d6e8f1');
+  bg.addColorStop(0.30, '#eef1e5');
+  bg.addColorStop(0.62, '#f5ecd6');
+  bg.addColorStop(1, '#e3d0a9');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // 朝阳与光晕（右上）
+  const sx = W * 0.80;
+  const sy = H * 0.15;
+  const sunR = Math.min(W * 0.10, 42);
+  const sg = ctx.createRadialGradient(sx, sy, sunR * 0.2, sx, sy, sunR * 5.2);
+  sg.addColorStop(0, 'rgba(255, 246, 214, 0.95)');
+  sg.addColorStop(0.16, 'rgba(255, 233, 170, 0.68)');
+  sg.addColorStop(0.5, 'rgba(255, 224, 150, 0.2)');
+  sg.addColorStop(1, 'rgba(255, 224, 150, 0)');
+  ctx.fillStyle = sg;
+  ctx.beginPath();
+  ctx.arc(sx, sy, sunR * 5.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 251, 236, 0.9)';
+  ctx.beginPath();
+  ctx.arc(sx, sy, sunR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 远山（冷青色尖峰）
+  drawRidge(
+    [[0, H * 0.50], [W * 0.10, H * 0.40], [W * 0.19, H * 0.465], [W * 0.30, H * 0.315],
+     [W * 0.42, H * 0.455], [W * 0.54, H * 0.375], [W * 0.66, H * 0.485], [W * 0.80, H * 0.345],
+     [W * 0.92, H * 0.445], [W, H * 0.39]],
+    'rgba(142, 176, 198, 0.52)'
+  );
+  // 山间瀑布
+  drawWaterfall(W * 0.295, H * 0.375, H * 0.62, Math.max(4.5, W * 0.013), 0.7, 0.2, t);
+  drawWaterfall(W * 0.795, H * 0.40, H * 0.65, Math.max(4, W * 0.011), 0.6, 0.7, t);
+
+  // 远山楼阁剪影
+  drawPagoda(W * 0.76, H * 0.565, Math.min(54, W * 0.135), '#607f93', 0.58);
+  drawPagoda(W * 0.135, H * 0.60, Math.min(40, W * 0.10), '#6b899c', 0.48);
+
+  // 中景山峦
+  drawRidge(
+    [[0, H * 0.64], [W * 0.18, H * 0.54], [W * 0.36, H * 0.62], [W * 0.55, H * 0.52],
+     [W * 0.74, H * 0.61], [W, H * 0.55]],
+    'rgba(126, 160, 176, 0.42)'
+  );
+
+  // 云海（省电模式静止，否则缓慢漂移）
+  const clouds = [
+    { x: ((t * 10 + 40) % (W + 180)) - 90, y: H * 0.585, rx: W * 0.27, ry: H * 0.038, a: 0.5 },
+    { x: W - (((t * 7 + 130) % (W + 200)) - 100), y: H * 0.665, rx: W * 0.33, ry: H * 0.045, a: 0.46 },
+    { x: ((t * 5 + 230) % (W + 190)) - 95, y: H * 0.745, rx: W * 0.3, ry: H * 0.04, a: 0.42 }
+  ];
+  for (let i = 0; i < clouds.length; i++) {
+    const c = clouds[i];
+    drawCloudCluster(c.x, c.y, c.rx, c.ry, c.a);
+  }
+
+  // 前景暖色山坡与地面
+  drawRidge(
+    [[0, H * 0.82], [W * 0.24, H * 0.75], [W * 0.5, H * 0.80], [W * 0.78, H * 0.73], [W, H * 0.79]],
+    'rgba(209, 183, 132, 0.5)'
+  );
+  const ground = ctx.createLinearGradient(0, H * 0.78, 0, H);
+  ground.addColorStop(0, 'rgba(224, 201, 158, 0)');
+  ground.addColorStop(0.35, 'rgba(218, 193, 146, 0.75)');
+  ground.addColorStop(1, '#d8c193');
+  ctx.fillStyle = ground;
+  ctx.fillRect(0, H * 0.78, W, H * 0.22);
+
+  // 飞鸟
+  if (fxOn) {
+    for (let i = 0; i < 3; i++) {
+      const bx = ((t * (10 + i * 3) + i * W * 0.33) % (W + 60)) - 30;
+      const by = H * 0.2 + i * 16 + Math.sin(t * 1.5 + i) * 4;
+      drawBird(bx, by, 5.5 - i * 0.8, t * 5.5 + i, 0.55 - i * 0.1);
+    }
+  }
+
+  // 顶部悬挂灯笼
+  const s = Math.max(10, Math.min(14, W * 0.036));
+  const cord = Math.max(20, H * 0.034);
+  const sw = fxOn ? Math.sin(animTime * 1.1) * 0.055 : 0;
+  drawLantern(W * 0.115, 0, cord, s, sw);
+  drawLantern(W * 0.76, 0, cord, s, -sw);
+
+  // 前景角落白色花枝
+  ctx.save();
+  ctx.strokeStyle = 'rgba(122, 105, 78, 0.75)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-4, H * 0.955);
+  ctx.quadraticCurveTo(W * 0.08, H * 0.915, W * 0.165, H * 0.855);
+  ctx.moveTo(W + 4, H * 0.955);
+  ctx.quadraticCurveTo(W * 0.92, H * 0.915, W * 0.835, H * 0.855);
+  ctx.stroke();
+  drawBlossom(W * 0.045, H * 0.925, 7.5, 0.4, 0.95);
+  drawBlossom(W * 0.10, H * 0.89, 6.2, 1.1, 0.92);
+  drawBlossom(W * 0.15, H * 0.862, 5.2, 2.0, 0.88);
+  drawBlossom(W * 0.955, H * 0.925, 7.5, 0.9, 0.95);
+  drawBlossom(W * 0.90, H * 0.89, 6.2, 1.6, 0.92);
+  drawBlossom(W * 0.85, H * 0.862, 5.2, 0.2, 0.88);
+  ctx.restore();
+
+  // 飘落花瓣
+  drawSceneryPetals(W, 0, H, fxOn ? 14 : 6, 2.3, t);
+}
+
 // 主页灵气光点
 function emitHomeParticles(dt, fx, L) {
   homeTipAcc += dt * (fx.particles * 0.5 + 2);
@@ -843,34 +1195,13 @@ function drawHome(dt) {
   const W = screenW;
   const H = screenH;
 
-  // 背景渐变
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#f8f2e3');
-  bg.addColorStop(0.55, '#f2e9d2');
-  bg.addColorStop(1, '#e7d9bc');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-
-  // 远山与云雾
-  drawRidge(
-    [[0, H * 0.64], [W * 0.22, H * 0.54], [W * 0.46, H * 0.63], [W * 0.72, H * 0.51], [W, H * 0.62]],
-    'rgba(214, 193, 150, 0.42)'
-  );
-  drawRidge(
-    [[0, H * 0.74], [W * 0.28, H * 0.66], [W * 0.55, H * 0.73], [W * 0.82, H * 0.65], [W, H * 0.72]],
-    'rgba(203, 178, 130, 0.4)'
-  );
-  drawRidge(
-    [[0, H * 0.86], [W * 0.3, H * 0.79], [W * 0.62, H * 0.85], [W, H * 0.79]],
-    'rgba(188, 160, 110, 0.34)'
-  );
   const fxOn = !settings.lowFx;
-  if (fxOn) drawMist();
+  drawHomeBackdrop(fxOn);
 
   // 仙人光晕
   const S = L.S;
   const cx = W / 2;
-  const headY = L.boxBottom - S + S * 0.392;
+  const headY = L.boxBottom - S + S * 0.34;
   const pulse = fxOn ? 0.85 + 0.15 * Math.sin(animTime * 2.2 + realmIdx) : 0.85;
   const glowR = S * 0.6;
   const glow = ctx.createRadialGradient(cx, headY, S * 0.06, cx, headY, glowR);
@@ -974,19 +1305,9 @@ function drawHome(dt) {
   ctx.font = '10px sans-serif';
   ctx.fillText('本地单机 · 自动存档', W / 2, H - 24);
 
-  // 右上角设置按钮
+  // 右上角齿轮设置按钮
   const sb = homeSettingsBtn;
-  roundRectPath(sb.x, sb.y, sb.w, sb.h, sb.h / 2);
-  ctx.fillStyle = '#fffaf0';
-  ctx.fill();
-  ctx.strokeStyle = '#d9c7a3';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.fillStyle = '#5a4327';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('设置', sb.x + sb.w / 2, sb.y + sb.h / 2 + 0.5);
+  drawGearButton(sb.x + sb.w / 2, sb.y + sb.h / 2, Math.min(sb.w, sb.h) / 2);
 }
 
 // 面容入口：已设置时询问换照片或恢复默认
@@ -1572,16 +1893,20 @@ function handleSettingsTouch(tx, ty) {
   }
 }
 
-// 游戏页舞台背景：暖色渐变、远山剪影与缓慢飘动的云雾
+// 游戏页舞台背景：仙山晨雾、瀑布楼阁、云海与飘落花瓣（休闲游戏风格）
 function drawSceneBackdrop() {
   const W = screenW;
   const H = scene.h;
   const top = scene.top;
   const bottom = scene.bottom;
+  const fxOn = !settings.lowFx;
+  const t = fxOn ? animTime : 0;
 
+  // 天空：清晨雾蓝渐变到暖金地平
   const bg = ctx.createLinearGradient(0, top, 0, bottom);
-  bg.addColorStop(0, '#f8f3e4');
-  bg.addColorStop(1, '#eadcbd');
+  bg.addColorStop(0, '#cfe3ec');
+  bg.addColorStop(0.45, '#e7efe8');
+  bg.addColorStop(1, '#f2e8d0');
   ctx.fillStyle = bg;
   ctx.fillRect(0, top, W, H);
 
@@ -1590,51 +1915,94 @@ function drawSceneBackdrop() {
   ctx.rect(0, top, W, H);
   ctx.clip();
 
-  // 远山两层
+  // 远日与光晕
+  const sx = W * 0.80;
+  const sy = top + H * 0.21;
+  const sr = Math.max(13, H * 0.085);
+  const sg = ctx.createRadialGradient(sx, sy, sr * 0.2, sx, sy, sr * 4.6);
+  sg.addColorStop(0, 'rgba(255, 248, 224, 0.95)');
+  sg.addColorStop(0.18, 'rgba(255, 236, 180, 0.62)');
+  sg.addColorStop(0.55, 'rgba(255, 226, 160, 0.16)');
+  sg.addColorStop(1, 'rgba(255, 226, 160, 0)');
+  ctx.fillStyle = sg;
   ctx.beginPath();
-  ctx.moveTo(0, bottom);
-  ctx.lineTo(0, top + H * 0.72);
-  ctx.quadraticCurveTo(W * 0.16, top + H * 0.58, W * 0.34, top + H * 0.72);
-  ctx.quadraticCurveTo(W * 0.52, top + H * 0.86, W * 0.72, top + H * 0.66);
-  ctx.quadraticCurveTo(W * 0.88, top + H * 0.54, W, top + H * 0.68);
-  ctx.lineTo(W, bottom);
-  ctx.closePath();
-  ctx.fillStyle = 'rgba(203, 180, 134, 0.28)';
+  ctx.arc(sx, sy, sr * 4.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 251, 236, 0.92)';
+  ctx.beginPath();
+  ctx.arc(sx, sy, sr, 0, Math.PI * 2);
   ctx.fill();
 
+  // 远山（冷青尖峰）
+  const farPts = [
+    [0.00, 0.62], [0.10, 0.44], [0.22, 0.58], [0.34, 0.38], [0.46, 0.56],
+    [0.58, 0.47], [0.70, 0.60], [0.82, 0.42], [0.93, 0.55], [1.00, 0.48]
+  ];
   ctx.beginPath();
   ctx.moveTo(0, bottom);
-  ctx.lineTo(0, top + H * 0.86);
-  ctx.quadraticCurveTo(W * 0.22, top + H * 0.74, W * 0.45, top + H * 0.86);
-  ctx.quadraticCurveTo(W * 0.7, top + H * 0.96, W, top + H * 0.8);
+  for (let i = 0; i < farPts.length; i++) {
+    ctx.lineTo(W * farPts[i][0], top + H * farPts[i][1]);
+  }
   ctx.lineTo(W, bottom);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(186, 160, 112, 0.24)';
+  ctx.fillStyle = 'rgba(136, 170, 192, 0.52)';
   ctx.fill();
 
-  // 云雾（省电模式关闭）
-  if (!settings.lowFx) {
-    const m1x = ((animTime * 9 + 30) % (W + 200)) - 100;
-    const m2x = W - (((animTime * 6 + 140) % (W + 220)) - 110);
-    const mists = [
-      { x: m1x, y: top + H * 0.68, r: 92, a: 0.3 },
-      { x: m2x, y: top + H * 0.8, r: 108, a: 0.24 }
-    ];
-    for (let i = 0; i < mists.length; i++) {
-      const m = mists[i];
-      ctx.save();
-      ctx.translate(m.x, m.y);
-      ctx.scale(1, 0.32);
-      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, m.r);
-      g.addColorStop(0, 'rgba(255, 255, 255, ' + m.a + ')');
-      g.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(0, 0, m.r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+  // 山间瀑布
+  drawWaterfall(W * 0.315, top + H * 0.42, top + H * 0.72, Math.max(4, W * 0.013), 0.62, 0.15, t);
+  drawWaterfall(W * 0.805, top + H * 0.45, top + H * 0.74, Math.max(3.5, W * 0.011), 0.56, 0.65, t);
+
+  // 山巅楼阁剪影
+  drawPagoda(W * 0.86, top + H * 0.585, Math.min(52, H * 0.19), '#5e7f95', 0.6);
+  drawPagoda(W * 0.115, top + H * 0.625, Math.min(40, H * 0.145), '#6b899e', 0.5);
+
+  // 中景山峦
+  ctx.beginPath();
+  ctx.moveTo(0, bottom);
+  ctx.lineTo(0, top + H * 0.78);
+  ctx.quadraticCurveTo(W * 0.12, top + H * 0.70, W * 0.28, top + H * 0.80);
+  ctx.quadraticCurveTo(W * 0.44, top + H * 0.88, W * 0.60, top + H * 0.72);
+  ctx.quadraticCurveTo(W * 0.76, top + H * 0.60, W * 0.90, top + H * 0.78);
+  ctx.lineTo(W, top + H * 0.74);
+  ctx.lineTo(W, bottom);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(118, 152, 170, 0.42)';
+  ctx.fill();
+
+  // 近景暖色坡地
+  ctx.beginPath();
+  ctx.moveTo(0, bottom);
+  ctx.lineTo(0, top + H * 0.93);
+  ctx.quadraticCurveTo(W * 0.26, top + H * 0.86, W * 0.52, top + H * 0.94);
+  ctx.quadraticCurveTo(W * 0.78, top + H * 0.99, W, top + H * 0.88);
+  ctx.lineTo(W, bottom);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(198, 175, 128, 0.36)';
+  ctx.fill();
+
+  // 云海
+  const clouds = [
+    { x: ((t * 11 + 40) % (W + 180)) - 90, y: top + H * 0.66, rx: W * 0.26, ry: H * 0.075, a: 0.46 },
+    { x: W - (((t * 8 + 150) % (W + 200)) - 100), y: top + H * 0.79, rx: W * 0.32, ry: H * 0.085, a: 0.42 },
+    { x: ((t * 6 + 260) % (W + 190)) - 95, y: top + H * 0.91, rx: W * 0.3, ry: H * 0.08, a: 0.36 }
+  ];
+  for (let i = 0; i < clouds.length; i++) {
+    const c = clouds[i];
+    drawCloudCluster(c.x, c.y, c.rx, c.ry, c.a);
+  }
+
+  // 飞鸟
+  if (fxOn) {
+    for (let i = 0; i < 2; i++) {
+      const bx = ((t * (9 + i * 4) + i * W * 0.45 + 40) % (W + 60)) - 30;
+      const by = top + H * 0.2 + i * 12 + Math.sin(t * 1.5 + i) * 3;
+      drawBird(bx, by, 4.4 - i * 0.7, t * 5.5 + i, 0.48 - i * 0.1);
     }
   }
+
+  // 飘落花瓣
+  drawSceneryPetals(W, top, bottom, fxOn ? 10 : 5, 3.7, t);
+
   ctx.restore();
 }
 
@@ -1711,7 +2079,7 @@ function drawScene(dt) {
 
   // 金丹境界：丹田呼吸光
   if (fxOn && realmIdx === 2) {
-    const coreY = scene.boxTop + S * 0.596 + Math.sin(animTime * 1.5) * S * 0.012;
+    const coreY = scene.boxTop + S * 0.572 + Math.sin(animTime * 1.5) * S * 0.012;
     const ca = 0.28 + 0.16 * Math.sin(animTime * 3.2);
     const cg = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, S * 0.12);
     cg.addColorStop(0, 'rgba(255, 224, 120, ' + ca.toFixed(3) + ')');
