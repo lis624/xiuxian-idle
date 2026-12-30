@@ -16,6 +16,22 @@ const screenW = sysInfo.windowWidth;
 const screenH = sysInfo.windowHeight;
 const dpr = sysInfo.pixelRatio || 1;
 
+// 真机安全区：避开顶部状态栏/刘海、右上角微信胶囊与底部手势条
+const statusBarH = sysInfo.statusBarHeight || 0;
+let capsuleRect = null;
+if (typeof wx.getMenuButtonBoundingClientRect === 'function') {
+  try {
+    const cr = wx.getMenuButtonBoundingClientRect();
+    if (cr && cr.width > 0 && cr.height > 0) capsuleRect = cr;
+  } catch (e) {
+    capsuleRect = null;
+  }
+}
+const topInset = statusBarH > 0 ? statusBarH : (capsuleRect ? Math.max(0, capsuleRect.top - 8) : 0);
+const safeBottom = sysInfo.safeArea && typeof sysInfo.safeArea.bottom === 'number'
+  ? Math.max(0, screenH - sysInfo.safeArea.bottom)
+  : 0;
+
 // 创建画布并按像素比缩放，保证清晰
 const canvas = wx.createCanvas();
 canvas.width = screenW * dpr;
@@ -43,7 +59,11 @@ let activeTab = 'building';
 let page = 'home';
 
 // ===== 游戏页布局：顶部状态栏 + 中央大舞台 + 底部标签与列表面板 =====
-const TOP_BAR_H = 90;
+// 顶部栏高度：留出状态栏高度；有胶囊时还要容纳胶囊下方的齿轮按钮
+const TOP_BAR_H = Math.max(
+  90 + topInset,
+  capsuleRect ? capsuleRect.top + capsuleRect.height + 12 + 40 + 6 : 0
+);
 const tabsLayoutH = 34;
 const listReservedH = 240; // 列表预留高度（功法 6 行每行 40px，设施 5 行每行 48px）
 const footerH = 26;
@@ -51,7 +71,7 @@ const listBottomPad = 4;
 const listGap = 6;
 const tabsGap = 4;
 
-const tabsTopY = screenH - (footerH + listBottomPad + listReservedH + listGap + tabsLayoutH);
+const tabsTopY = screenH - safeBottom - (footerH + listBottomPad + listReservedH + listGap + tabsLayoutH);
 
 // 仙人舞台：占满顶部栏与底部标签之间的全部空间
 const scene = {
@@ -86,12 +106,13 @@ const REALM_FX = [
 ];
 
 // 设施图标在仙人周围的摆放位置（x 为屏幕宽度比例，y 为舞台高度比例）
+// 避开人物肩袖最宽的中段，分布在四角与右侧中段，并绘制在人物前层
 const FACILITY_SLOTS = [
-  { x: -0.36, y: 0.78 }, // 聚灵阵：左下
-  { x: -0.39, y: 0.47 }, // 灵草田：左中
-  { x: 0.39, y: 0.47 },  // 炼丹房：右中
-  { x: 0.36, y: 0.78 },  // 灵脉洞府：右下
-  { x: 0.35, y: 0.18 }   // 洞天福地：右上
+  { x: -0.36, y: 0.82 }, // 聚灵阵：左下
+  { x: -0.39, y: 0.20 }, // 灵草田：左上
+  { x: 0.39, y: 0.20 },  // 炼丹房：右上
+  { x: 0.36, y: 0.82 },  // 灵脉洞府：右下
+  { x: 0.40, y: 0.52 }   // 洞天福地：右中
 ];
 const facilityAnim = [];
 const facilityPulse = [];
@@ -165,13 +186,16 @@ let faceCanvas = null; // 离屏合成画布（照片 + 光影 + 刘海）
 let faceCtx = null;
 let faceScratch = null; // 离屏临时画布，用于读取光影层像素
 
-// 主页右上角齿轮「设置」按钮（圆形）
-const homeSettingsBtn = {
-  x: screenW - 63,
-  y: 22,
-  w: 38,
-  h: 38
-};
+// 主页右上角齿轮「设置」按钮（圆形）：有微信胶囊时放在胶囊正下方，避免被遮挡
+const homeSettingsBtn = (function () {
+  const w = 38;
+  const h = 38;
+  const cx = capsuleRect ? capsuleRect.left + capsuleRect.width - w / 2 : screenW - 44;
+  const cy = capsuleRect
+    ? capsuleRect.top + capsuleRect.height + 14 + h / 2
+    : 41 + topInset;
+  return { x: cx - w / 2, y: cy - h / 2, w: w, h: h };
+})();
 
 // ===== 设置页面状态 =====
 const APP_VERSION = 'v1.0.0';
@@ -179,13 +203,21 @@ let activeSlider = null; // 当前拖动中的音量滑杆：'bgm' | 'sfx'
 let activeHelp = null; // 帮助弹层：'help' | 'privacy'
 let settingsReturnPage = 'home'; // 从哪个页面进入设置
 
-// 游戏页右上角齿轮「设置」按钮区域（圆形按钮外接矩形）
-const gameSettingsBtn = {
-  x: screenW - 56,
-  y: 8,
-  w: 40,
-  h: 40
-};
+// 游戏页右上角齿轮「设置」按钮区域（圆形按钮外接矩形）：有微信胶囊时放到胶囊正下方
+const gameSettingsBtn = (function () {
+  const w = 40;
+  const h = 40;
+  let cx;
+  let cy;
+  if (capsuleRect) {
+    cx = capsuleRect.left + capsuleRect.width - w / 2;
+    cy = capsuleRect.top + capsuleRect.height + 12 + h / 2;
+  } else {
+    cx = screenW - 36;
+    cy = topInset + 28;
+  }
+  return { x: cx - w / 2, y: cy - h / 2, w: w, h: h };
+})();
 
 // 布局计算
 const tabLayout = {
@@ -202,14 +234,14 @@ const listLayout = {
 };
 
 function getRowHeight(count) {
-  return (screenH - listLayout.top - listBottomPad - listLayout.footerH) / count;
+  return (screenH - safeBottom - listLayout.top - listBottomPad - listLayout.footerH) / count;
 }
 
 // 底部合计栏：所有设施每秒总产出 + 点击收益
 function drawSummaryFooter() {
-  const top = screenH - listLayout.footerH;
+  const top = screenH - safeBottom - listLayout.footerH;
   ctx.fillStyle = '#efe4c8';
-  ctx.fillRect(0, top, screenW, listLayout.footerH);
+  ctx.fillRect(0, top, screenW, listLayout.footerH + safeBottom + 2);
   ctx.strokeStyle = '#d9c7a3';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -303,17 +335,17 @@ function drawTop() {
   ctx.fillRect(0, 0, screenW, screenH);
 
   ctx.fillStyle = '#3a2a1a';
-  ctx.fillRect(0, 0, screenW, 90);
+  ctx.fillRect(0, 0, screenW, TOP_BAR_H);
 
   ctx.fillStyle = '#ffd86b';
   ctx.font = 'bold 20px sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText('灵气 · ' + logic.getRealmInfo(state).current.name, 20, 32);
+  ctx.fillText('灵气 · ' + logic.getRealmInfo(state).current.name, 20, topInset + 32);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 28px sans-serif';
-  ctx.fillText(formatNum(state.lingqi), 20, 62);
+  ctx.fillText(formatNum(state.lingqi), 20, topInset + 62);
 
   // 右上角齿轮「设置」按钮（返回主页、更换面容等入口已收进设置页）
   const sb = gameSettingsBtn;
@@ -419,7 +451,9 @@ function drawFacilities(dt) {
     const e = 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);
     const size = baseSize * e * (1 + 0.15 * facilityPulse[i]);
     const bob = Math.sin(animTime * 1.8 + i * 1.25) * scene.size * 0.012;
-    const x = scene.cx + slot.x * screenW;
+    const margin = 8;
+    let x = scene.cx + slot.x * screenW;
+    x = Math.max(size / 2 + margin, Math.min(screenW - size / 2 - margin, x));
     const y = scene.top + slot.y * scene.h + bob;
 
     ctx.globalAlpha = Math.min(1, p * 1.6);
@@ -432,6 +466,15 @@ function drawFacilities(dt) {
     ctx.beginPath();
     ctx.arc(x, y, glowR, 0, Math.PI * 2);
     ctx.fill();
+
+    // 半透明圆形底托，让设施图标在背景与人物前层都清晰可辨
+    ctx.beginPath();
+    ctx.arc(x, y, size * 0.48, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 249, 232, 0.56)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(214, 190, 138, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
 
     ctx.drawImage(facilityImgs[i], x - size / 2, y - size / 2, size, size);
 
@@ -751,11 +794,11 @@ function getHomeLayout() {
   const subY = titleY + 44;
   const primary = { w: Math.min(240, W - 88), h: 52 };
   primary.x = (W - primary.w) / 2;
-  primary.y = H - 192;
+  primary.y = H - 192 - safeBottom;
   const face = { w: 186, h: 42 };
   face.x = (W - face.w) / 2;
-  face.y = H - 128;
-  const reset = { x: W / 2 - 50, y: H - 66, w: 100, h: 26 };
+  face.y = H - 128 - safeBottom;
+  const reset = { x: W / 2 - 50, y: H - 66 - safeBottom, w: 100, h: 26 };
   const infoY = primary.y - 34;
   const boxBottom = infoY - 14;
   const S = Math.min(W * 0.8, (boxBottom - subY - 6) / 0.90, 300);
@@ -1303,7 +1346,7 @@ function drawHome(dt) {
   ctx.fillText('重置存档', W / 2, L.reset.y + L.reset.h / 2);
   ctx.fillStyle = '#a8957a';
   ctx.font = '10px sans-serif';
-  ctx.fillText('本地单机 · 自动存档', W / 2, H - 24);
+  ctx.fillText('本地单机 · 自动存档', W / 2, H - 24 - safeBottom);
 
   // 右上角齿轮设置按钮
   const sb = homeSettingsBtn;
@@ -1439,10 +1482,10 @@ function getSettingsLayout() {
   const swW = 46;
   const swH = 26;
   const contentH = 462;
-  const top = Math.max(60, (H - contentH) / 2 + 4);
+  const top = Math.max(60, (H - contentH) / 2 + 4) + topInset;
   let y = top;
 
-  const L = { backBtn: { x: 16, y: 28, w: 62, h: 30 } };
+  const L = { backBtn: { x: 16, y: 28 + topInset, w: 62, h: 30 } };
 
   // 音频
   L.audioTitleY = y + 14;
@@ -2040,9 +2083,6 @@ function drawScene(dt) {
   ctx.fill();
   ctx.restore();
 
-  // 设施（位于仙人身后）
-  drawFacilities(dt);
-
   // 环绕灵环（筑基起）
   if (fxOn) drawAuraRings(cx, headY, S, realmIdx, fx);
 
@@ -2098,6 +2138,9 @@ function drawScene(dt) {
     particles = [];
   }
 
+  // 设施绘制在仙人前层，避免被人物模型或灵环遮挡
+  drawFacilities(dt);
+
   // 底部提示
   ctx.fillStyle = '#8a7658';
   ctx.font = '11px sans-serif';
@@ -2151,7 +2194,7 @@ function drawRealmPanel() {
   const left = listLayout.left;
   const w = screenW - left - listLayout.right;
   const y0 = listLayout.top + 6;
-  const h = screenH - y0 - 10;
+  const h = screenH - safeBottom - y0 - 10;
   const info = logic.getRealmInfo(state);
 
   ctx.fillStyle = '#fffaf0';
