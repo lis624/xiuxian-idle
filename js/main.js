@@ -641,15 +641,15 @@ function persistFacePhoto(tempPath) {
     if (fs && dataPath) {
       const m = /\.([a-zA-Z0-9]+)$/.exec(tempPath);
       const ext = m ? '.' + m[1].toLowerCase() : '.jpg';
-      const dest = dataPath + '/xiuxian_face' + ext;
-      if (savedFacePath && savedFacePath !== dest) {
-        try {
-          fs.unlinkSync(savedFacePath);
-        } catch (e) {}
-      }
+      // 每次使用新文件名：避免覆盖同名文件失败，也避免命中旧图片缓存导致换了照片不生效
+      const dest = dataPath + '/xiuxian_face_' + Date.now() + '_' + Math.floor(Math.random() * 1000) + ext;
+      const oldPath = savedFacePath;
       fs.copyFileSync(tempPath, dest);
       savedFacePath = dest;
       wx.setStorageSync(FACE_KEY, dest);
+      try {
+        if (oldPath && oldPath !== dest) fs.unlinkSync(oldPath);
+      } catch (e) {}
       return dest;
     }
   } catch (e) {
@@ -1358,15 +1358,15 @@ function openFaceMenu() {
   if (customFaceActive) {
     wx.showModal({
       title: '自定义面容',
-      content: '已设置自定义面容，要换一张照片还是恢复默认？',
-      cancelText: '换照片',
-      confirmText: '恢复默认',
+      content: '要更换一张照片，还是恢复默认面容？',
+      cancelText: '恢复默认',
+      confirmText: '更换照片',
       success: function (res) {
         if (res.confirm) {
+          pickFacePhoto();
+        } else if (res.cancel) {
           clearCustomFace();
           wx.showToast({ title: '已恢复默认面容', icon: 'none' });
-        } else if (res.cancel) {
-          pickFacePhoto();
         }
       }
     });
@@ -1403,6 +1403,7 @@ function enterGame() {
 
 // 返回主页面
 function backHome() {
+  state.lastTime = Date.now();
   storage.saveState(state);
   page = 'home';
   particles = [];
@@ -2593,12 +2594,17 @@ if (typeof wx.onTouchEnd === 'function') {
 }
 
 // 生命周期：切后台保存、回前台结算离线
+let appHidden = false;
 wx.onHide(function () {
+  appHidden = true;
+  // 仅切后台时记录离线上次时间，避免定时存档把离线时长清零
+  state.lastTime = Date.now();
   storage.saveState(state);
   audio.pauseForHide();
 });
 
 wx.onShow(function () {
+  appHidden = false;
   recalc();
   audio.resumeOnShow();
   if (page === 'game') {
@@ -2607,8 +2613,11 @@ wx.onShow(function () {
   lastTick = Date.now();
 });
 
-// 定时保存
+// 定时保存：仅在游戏页前台运行中推进 lastTime，其它情况保持离线锚点不变
 setInterval(function () {
+  if (!appHidden && page === 'game') {
+    state.lastTime = Date.now();
+  }
   storage.saveState(state);
 }, 5000);
 

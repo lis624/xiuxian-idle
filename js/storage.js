@@ -36,7 +36,6 @@ function loadState() {
 }
 
 function saveState(state) {
-  state.lastTime = Date.now();
   try {
     wx.setStorageSync(SAVE_KEY, state);
   } catch (e) {
