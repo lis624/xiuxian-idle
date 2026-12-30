@@ -1,5 +1,5 @@
 /**
- * 修仙挂机录 - 第四阶段：功法升级（点击威力、设施倍率、全局倍率）
+ * 修仙挂机录 - 仙人场景：境界立绘、气势特效、设施环绕展示
  */
 
 const storage = require('./storage.js');
@@ -34,15 +34,73 @@ let stats = logic.calcStats(state);
 // 当前底部面板：'building' 修炼设施 / 'upgrade' 功法
 let activeTab = 'building';
 
-// 打坐按钮
-const btn = {
-  x: screenW / 2,
-  y: 90 + Math.min(screenW * 0.17, 80) + 24,
-  r: Math.min(screenW * 0.17, 80)
+// 仙人场景布局（替代原打坐按钮）
+const scene = {
+  top: 92,
+  size: Math.min(screenW * 0.54, 220),
+  cx: screenW / 2
 };
+scene.cy = scene.top + scene.size / 2;
 
-// 点击按钮时的缩放动画（1 为常态，按下瞬间缩到 0.93 后回弹）
-let btnScale = 1;
+// 点击仙人时的缩放动画（1 为常态，按下瞬间缩到 0.93 后回弹）
+let pressScale = 1;
+
+// 动画时钟与灵气粒子
+let animTime = 0;
+let particles = [];
+let particleAcc = 0;
+
+// 各境界气势特效配置（与 config.REALMS 顺序对应）
+const REALM_FX = [
+  { glow: 'rgba(170, 220, 255, ', glowA: 0.20, ring: null, ringR: 0, particles: 3, color: '#9fd8ff' },
+  { glow: 'rgba(70, 195, 255, ', glowA: 0.26, ring: '#5fd8ff', ringR: 0.27, particles: 7, color: '#7fe4ff' },
+  { glow: 'rgba(255, 195, 60, ', glowA: 0.30, ring: '#ffc94a', ringR: 0.32, particles: 11, color: '#ffd86b' },
+  { glow: 'rgba(165, 100, 255, ', glowA: 0.32, ring: '#b074ff', ringR: 0.36, particles: 15, color: '#c79bff' },
+  { glow: 'rgba(255, 200, 60, ', glowA: 0.36, ring: '#ffd24a', ringR: 0.385, particles: 20, color: '#ffe27a' }
+];
+
+// 设施图标在仙人周围的摆放位置（相对场景中心，单位为场景尺寸比例）
+const FACILITY_SLOTS = [
+  { x: -0.42, y: 0.72 }, // 聚灵阵：左下
+  { x: -0.44, y: 0.40 }, // 灵草田：左中
+  { x: 0.44, y: 0.40 },  // 炼丹房：右中
+  { x: 0.42, y: 0.72 },  // 灵脉洞府：右下
+  { x: 0.40, y: 0.16 }   // 洞天福地：右上
+];
+const facilityAnim = [];
+const facilityPulse = [];
+for (let i = 0; i < config.BUILDINGS.length; i++) {
+  facilityAnim.push(0);
+  facilityPulse.push(0);
+}
+
+// 加载 Blender 渲染的仙人立绘与设施图标
+const immortalImgs = [];
+const immortalReady = [];
+const facilityImgs = [];
+const facilityReady = [];
+for (let i = 0; i < 5; i++) {
+  const img = wx.createImage();
+  immortalReady.push(false);
+  immortalImgs.push(img);
+  img.onload = (function (idx) {
+    return function () {
+      immortalReady[idx] = true;
+    };
+  })(i);
+  img.src = 'images/immortal_' + i + '.png';
+}
+for (let i = 0; i < config.BUILDINGS.length; i++) {
+  const img = wx.createImage();
+  facilityReady.push(false);
+  facilityImgs.push(img);
+  img.onload = (function (idx) {
+    return function () {
+      facilityReady[idx] = true;
+    };
+  })(i);
+  img.src = 'images/facility_' + i + '.png';
+}
 
 // 右上角「重置」按钮区域
 const resetBtn = {
@@ -54,7 +112,7 @@ const resetBtn = {
 
 // 布局计算
 const tabLayout = {
-  top: btn.y + btn.r + 44,
+  top: scene.top + scene.size + 6,
   h: 32,
   left: 12,
   gap: 8
@@ -194,42 +252,257 @@ function drawTop() {
   ctx.fillText('重置', resetBtn.x + resetBtn.w / 2, resetBtn.y);
 }
 
-// 绘制中央打坐按钮
-function drawButton() {
-  const r = btn.r * btnScale;
-  ctx.beginPath();
-  ctx.arc(btn.x, btn.y, r, 0, Math.PI * 2);
-  const grad = ctx.createRadialGradient(
-    btn.x,
-    btn.y - r * 0.3,
-    r * 0.2,
-    btn.x,
-    btn.y,
-    r
-  );
-  grad.addColorStop(0, '#ffe7a8');
-  grad.addColorStop(1, '#c98a2e');
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#6b4416';
-  ctx.stroke();
+// 获取当前境界对应的特效配置
+function getRealmFx() {
+  const idx = Math.min(logic.getRealmInfo(state).index, REALM_FX.length - 1);
+  return { idx: idx, fx: REALM_FX[idx] };
+}
 
-  ctx.fillStyle = '#4a2c0a';
-  ctx.font = 'bold 26px sans-serif';
+// 生成视觉粒子（不写入存档）
+function spawnParticle(fx, x, y, burst) {
+  if (burst) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 35 + Math.random() * 55;
+    particles.push({
+      x: x,
+      y: y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 10,
+      life: 0.45 + Math.random() * 0.25,
+      maxLife: 0.7,
+      size: 2 + Math.random() * 2.2,
+      color: fx.color
+    });
+    return;
+  }
+  particles.push({
+    x: x,
+    y: y,
+    vx: (Math.random() - 0.5) * 6,
+    vy: -(10 + Math.random() * 18),
+    life: 1.6 + Math.random() * 1.2,
+    maxLife: 2.8,
+    size: 1.4 + Math.random() * 2.0,
+    color: fx.color
+  });
+}
+
+// 持续生成上升灵气粒子
+function emitParticles(dt, fx) {
+  particleAcc += dt * fx.particles;
+  while (particleAcc >= 1) {
+    particleAcc -= 1;
+    const px = scene.cx + (Math.random() - 0.5) * scene.size * 0.66;
+    const py = scene.top + scene.size * (0.62 + Math.random() * 0.26);
+    spawnParticle(fx, px, py, false);
+  }
+}
+
+// 更新并绘制灵气粒子
+function drawParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) {
+      particles.splice(i, 1);
+      continue;
+    }
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    if (p.y < scene.top + 2) {
+      particles.splice(i, 1);
+      continue;
+    }
+    ctx.globalAlpha = Math.max(0, Math.min(1, (p.life / p.maxLife) * 1.5));
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 绘制仙人周围的修炼设施（购买后出现）
+function drawFacilities(dt) {
+  const count = config.BUILDINGS.length;
+  for (let i = 0; i < count; i++) {
+    const owned = state.buildings[i] || 0;
+    const target = owned > 0 ? 1 : 0;
+    if (facilityAnim[i] < target) {
+      facilityAnim[i] = Math.min(1, facilityAnim[i] + dt * 3.0);
+    } else if (facilityAnim[i] > target) {
+      facilityAnim[i] = Math.max(0, facilityAnim[i] - dt * 4.0);
+    }
+    if (facilityPulse[i] > 0) {
+      facilityPulse[i] = Math.max(0, facilityPulse[i] - dt * 2.4);
+    }
+  }
+
+  const baseSize = scene.size * 0.25;
+  for (let i = 0; i < count; i++) {
+    const p = facilityAnim[i];
+    const owned = state.buildings[i] || 0;
+    if (p <= 0 || owned <= 0 || !facilityReady[i]) continue;
+
+    const slot = FACILITY_SLOTS[i];
+    // easeOutBack 回弹出现
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    const e = 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);
+    const size = baseSize * e * (1 + 0.15 * facilityPulse[i]);
+    const bob = Math.sin(animTime * 1.8 + i * 1.25) * scene.size * 0.012;
+    const x = scene.cx + slot.x * scene.size;
+    const y = scene.top + slot.y * scene.size + bob;
+
+    ctx.globalAlpha = Math.min(1, p * 1.6);
+    // 柔和底光
+    const glowR = size * 0.62;
+    const g = ctx.createRadialGradient(x, y, size * 0.1, x, y, glowR);
+    g.addColorStop(0, 'rgba(255, 224, 140, ' + (0.26 + 0.22 * facilityPulse[i]).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(255, 224, 140, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.drawImage(facilityImgs[i], x - size / 2, y - size / 2, size, size);
+
+    // 拥有数量角标
+    const label = '×' + owned;
+    ctx.font = 'bold 10px sans-serif';
+    const tw = ctx.measureText(label).width;
+    const bw = tw + 8;
+    const bh = 14;
+    const bx = x + size * 0.30 - bw / 2;
+    const by = y + size * 0.30 - bh / 2;
+    ctx.fillStyle = 'rgba(58, 42, 26, 0.85)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#ffd86b';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + bw / 2, by + bh / 2 + 0.5);
+    ctx.globalAlpha = 1;
+  }
+}
+
+// 绘制中央仙人场景（替代原打坐按钮）
+function drawScene(dt) {
+  const rf = getRealmFx();
+  const fx = rf.fx;
+  const realmIdx = rf.idx;
+  const S = scene.size;
+  const cx = scene.cx;
+  const bottom = scene.top + S;
+  const feetY = bottom - S * 0.092;
+  const headY = scene.top + S * 0.392;
+
+  // 境界灵光背景（呼吸脉动）
+  const pulse = 0.85 + 0.15 * Math.sin(animTime * 2.2 + realmIdx);
+  const glowR = S * 0.62;
+  const glow = ctx.createRadialGradient(cx, headY, S * 0.08, cx, headY, glowR);
+  glow.addColorStop(0, fx.glow + (fx.glowA * pulse).toFixed(3) + ')');
+  glow.addColorStop(0.55, fx.glow + (fx.glowA * 0.45 * pulse).toFixed(3) + ')');
+  glow.addColorStop(1, fx.glow + '0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, scene.top, screenW, S);
+
+  // 地面投影
+  ctx.save();
+  ctx.translate(cx, feetY + 2);
+  ctx.scale(1, 0.18);
+  ctx.beginPath();
+  ctx.arc(0, 0, S * 0.24, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(90, 60, 30, 0.10)';
+  ctx.fill();
+  ctx.restore();
+
+  // 设施（位于仙人身后）
+  drawFacilities(dt);
+
+  // 环绕灵环（筑基起）
+  if (fx.ring) {
+    const ringR = fx.ringR * S;
+    ctx.save();
+    ctx.translate(cx, headY);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = fx.ring;
+    const dir = realmIdx % 2 === 0 ? 1 : -1;
+    for (let a = 0; a < 3; a++) {
+      const start = animTime * 0.9 * dir + a * (Math.PI * 2 / 3);
+      ctx.globalAlpha = 0.5 + 0.18 * Math.sin(animTime * 2 + a);
+      ctx.beginPath();
+      ctx.arc(0, 0, ringR, start, start + 0.85);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  // 元婴境界：环绕灵珠
+  if (realmIdx === 3) {
+    for (let i = 0; i < 3; i++) {
+      const ang = animTime * 0.8 + i * (Math.PI * 2 / 3);
+      const ox = cx + Math.cos(ang) * S * 0.36;
+      const oy = headY + Math.sin(ang) * S * 0.16;
+      ctx.beginPath();
+      ctx.arc(ox, oy, 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#c79bff';
+      ctx.fill();
+    }
+  }
+
+  // 化神境界：旋转金芒星点
+  if (realmIdx === 4) {
+    for (let i = 0; i < 12; i++) {
+      const ang = animTime * 0.5 + i * (Math.PI / 6);
+      const rr = S * (i % 2 === 0 ? 0.35 : 0.37);
+      ctx.globalAlpha = 0.55 + 0.3 * Math.sin(animTime * 2.5 + i);
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(ang) * rr, headY + Math.sin(ang) * rr, 2, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffe27a';
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // 仙人立绘（上下轻浮 + 点击缩放，锚定双脚）
+  if (immortalReady[realmIdx]) {
+    const bobY = Math.sin(animTime * 1.5) * S * 0.012;
+    const k = pressScale;
+    const drawW = S * k;
+    const drawBottom = bottom + S * 0.092 * (k - 1) + bobY;
+    ctx.drawImage(immortalImgs[realmIdx], cx - drawW / 2, drawBottom - S * k, drawW, S * k);
+  } else {
+    // 图片加载中占位
+    ctx.fillStyle = '#c98a2e';
+    ctx.beginPath();
+    ctx.arc(cx, scene.top + S * 0.55, S * 0.2 * pressScale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 金丹境界：丹田呼吸光
+  if (realmIdx === 2) {
+    const coreY = scene.top + S * 0.596 + Math.sin(animTime * 1.5) * S * 0.012;
+    const ca = 0.28 + 0.16 * Math.sin(animTime * 3.2);
+    const cg = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, S * 0.12);
+    cg.addColorStop(0, 'rgba(255, 224, 120, ' + ca.toFixed(3) + ')');
+    cg.addColorStop(1, 'rgba(255, 224, 120, 0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.arc(cx, coreY, S * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 灵气粒子
+  emitParticles(dt, fx);
+  drawParticles(dt);
+
+  // 底部提示
+  ctx.fillStyle = '#8a7658';
+  ctx.font = '11px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('打坐', btn.x, btn.y);
-
-  // 点击收益提示
-  ctx.fillStyle = '#6b5230';
-  ctx.font = '13px sans-serif';
-  ctx.fillText('每次 +' + formatClickPower(stats.clickPower) + ' 灵气', btn.x, btn.y + btn.r - 14);
-
-  // 引导文字
-  ctx.fillStyle = '#8a7658';
-  ctx.font = '12px sans-serif';
-  ctx.fillText('点击打坐凝聚灵气 · 下方购买设施与功法', screenW / 2, btn.y + btn.r + 20);
+  ctx.fillText('点击仙人打坐 · 每次 +' + formatClickPower(stats.clickPower) + ' 灵气', cx, scene.top + S - 4);
 }
 
 // 底部标签（修炼设施 / 功法 / 境界）
@@ -494,15 +767,16 @@ function loop() {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
+  animTime += dt;
   tickProduction();
 
-  // 按钮缩放回弹
-  if (btnScale < 1) {
-    btnScale = Math.min(1, btnScale + dt * 2.4);
+  // 点击缩放回弹
+  if (pressScale < 1) {
+    pressScale = Math.min(1, pressScale + dt * 2.4);
   }
 
   drawTop();
-  drawButton();
+  drawScene(dt);
   drawTabs();
   if (activeTab === 'building') {
     drawBuildings();
@@ -542,6 +816,12 @@ wx.onTouchStart(function (e) {
         state = storage.resetState();
         state.floatTexts = [];
         activeTab = 'building';
+        for (let i = 0; i < facilityAnim.length; i++) {
+          facilityAnim[i] = 0;
+          facilityPulse[i] = 0;
+        }
+        particles = [];
+        particleAcc = 0;
         recalc();
         lastTick = Date.now();
         storage.saveState(state);
@@ -602,6 +882,7 @@ wx.onTouchStart(function (e) {
         return;
       }
       recalc();
+      facilityPulse[idx] = 1;
       state.floatTexts.push({
         x: screenW / 2,
         y: listLayout.top + idx * rowH + rowH / 2,
@@ -629,11 +910,13 @@ wx.onTouchStart(function (e) {
     return;
   }
 
-  // 4. 打坐按钮
-  const dx = tx - btn.x;
-  const dy = ty - btn.y;
-  if (dx * dx + dy * dy <= btn.r * btn.r) {
-    btnScale = 0.93;
+  // 4. 点击仙人打坐
+  const hdx = tx - scene.cx;
+  const hdy = ty - (scene.top + scene.size * 0.58);
+  const hrx = scene.size * 0.33;
+  const hry = scene.size * 0.42;
+  if ((hdx * hdx) / (hrx * hrx) + (hdy * hdy) / (hry * hry) <= 1) {
+    pressScale = 0.93;
     state.lingqi += stats.clickPower;
     state.totalLingqi += stats.clickPower;
     state.clicks += 1;
@@ -643,6 +926,10 @@ wx.onTouchStart(function (e) {
       text: '+' + formatClickPower(stats.clickPower),
       life: 0.8
     });
+    const rf = getRealmFx();
+    for (let i = 0; i < 8; i++) {
+      spawnParticle(rf.fx, tx, ty, true);
+    }
   }
 });
 
