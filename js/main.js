@@ -5,6 +5,11 @@
 const storage = require('./storage.js');
 const config = require('./config.js');
 const logic = require('./logic.js');
+const settingsMod = require('./settings.js');
+const audio = require('./audio.js');
+
+// 全局设置（音频 / 震动 / 省电模式）
+let settings = settingsMod.loadSettings();
 
 const sysInfo = wx.getSystemInfoSync();
 const screenW = sysInfo.windowWidth;
@@ -34,13 +39,34 @@ let stats = logic.calcStats(state);
 // 当前底部面板：'building' 修炼设施 / 'upgrade' 功法
 let activeTab = 'building';
 
-// 仙人场景布局（替代原打坐按钮）
+// 当前页面：'home' 主页面 / 'game' 游戏页
+let page = 'home';
+
+// ===== 游戏页布局：顶部状态栏 + 中央大舞台 + 底部标签与列表面板 =====
+const TOP_BAR_H = 90;
+const tabsLayoutH = 34;
+const listReservedH = 222; // 列表最小高度（6 行功法每行约 37px）
+const footerH = 26;
+const listBottomPad = 4;
+const listGap = 6;
+const tabsGap = 4;
+
+const tabsTopY = screenH - (footerH + listBottomPad + listReservedH + listGap + tabsLayoutH);
+
+// 仙人舞台：占满顶部栏与底部标签之间的全部空间
 const scene = {
-  top: 92,
-  size: Math.min(screenW * 0.54, 220),
+  top: TOP_BAR_H,
+  bottom: tabsTopY - tabsGap,
   cx: screenW / 2
 };
-scene.cy = scene.top + scene.size / 2;
+scene.h = scene.bottom - scene.top;
+// 立绘尺寸：尽量铺满舞台高度与屏幕宽度（利用立绘上下透明留白做出越界取景）
+scene.size = Math.min(scene.h / 0.8, screenW * 0.96);
+// 立绘锚定在舞台垂直中央，形成居中视觉冲击
+scene.boxBottom = scene.top + scene.h / 2 + scene.size * 0.467;
+scene.boxTop = scene.boxBottom - scene.size;
+scene.headY = scene.boxTop + scene.size * 0.392;
+scene.cy = scene.boxTop + scene.size * 0.53;
 
 // 点击仙人时的缩放动画（1 为常态，按下瞬间缩到 0.93 后回弹）
 let pressScale = 1;
@@ -59,13 +85,13 @@ const REALM_FX = [
   { glow: 'rgba(255, 200, 60, ', glowA: 0.36, ring: '#ffd24a', ringR: 0.385, particles: 20, color: '#ffe27a' }
 ];
 
-// 设施图标在仙人周围的摆放位置（相对场景中心，单位为场景尺寸比例）
+// 设施图标在仙人周围的摆放位置（x 为屏幕宽度比例，y 为舞台高度比例）
 const FACILITY_SLOTS = [
-  { x: -0.42, y: 0.72 }, // 聚灵阵：左下
-  { x: -0.44, y: 0.40 }, // 灵草田：左中
-  { x: 0.44, y: 0.40 },  // 炼丹房：右中
-  { x: 0.42, y: 0.72 },  // 灵脉洞府：右下
-  { x: 0.40, y: 0.16 }   // 洞天福地：右上
+  { x: -0.36, y: 0.78 }, // 聚灵阵：左下
+  { x: -0.39, y: 0.47 }, // 灵草田：左中
+  { x: 0.39, y: 0.47 },  // 炼丹房：右中
+  { x: 0.36, y: 0.78 },  // 灵脉洞府：右下
+  { x: 0.35, y: 0.18 }   // 洞天福地：右上
 ];
 const facilityAnim = [];
 const facilityPulse = [];
@@ -102,8 +128,55 @@ for (let i = 0; i < config.BUILDINGS.length; i++) {
   img.src = 'images/facility_' + i + '.png';
 }
 
-// 右上角「重置」按钮区域
-const resetBtn = {
+// ===== 方案B：融合式自定义面容 =====
+const FACE_KEY = 'xiuxian_custom_face_v1';
+// 512x512 立绘坐标系中的脸部贴图区域（与 Blender 渲染的立绘逐像素对齐）
+const FACE_PATCH = { x: 200, y: 160, size: 112 };
+const FACE_MARKS = [
+  null,
+  { inner: 'rgba(225, 250, 255, 0.95)', outer: 'rgba(99, 224, 255, 0)' },
+  { inner: 'rgba(255, 242, 190, 0.95)', outer: 'rgba(255, 200, 80, 0)' },
+  { inner: 'rgba(242, 228, 255, 0.95)', outer: 'rgba(190, 140, 255, 0)' },
+  { inner: 'rgba(255, 250, 215, 0.98)', outer: 'rgba(255, 210, 90, 0)' }
+];
+
+// 脸部光影层与刘海遮挡层（Realm B 合成素材）
+const faceShadeImg = wx.createImage();
+let faceShadeReady = false;
+faceShadeImg.onload = function () {
+  faceShadeReady = true;
+};
+faceShadeImg.src = 'images/face_shade.png';
+const faceHairImg = wx.createImage();
+let faceHairReady = false;
+faceHairImg.onload = function () {
+  faceHairReady = true;
+};
+faceHairImg.src = 'images/face_hair.png';
+
+let customFaceActive = false; // 是否启用自定义面容
+let facePhotoImg = null; // 用户照片
+let savedFacePath = ''; // 已持久化的照片路径
+let faceCanvas = null; // 离屏合成画布（照片 + 光影 + 刘海）
+let faceCtx = null;
+let faceScratch = null; // 离屏临时画布，用于读取光影层像素
+
+// 主页右上角「设置」按钮
+const homeSettingsBtn = {
+  x: screenW - 72,
+  y: 26,
+  w: 56,
+  h: 30
+};
+
+// ===== 设置页面状态 =====
+const APP_VERSION = 'v1.0.0';
+let activeSlider = null; // 当前拖动中的音量滑杆：'bgm' | 'sfx'
+let activeHelp = null; // 帮助弹层：'help' | 'privacy'
+let settingsReturnPage = 'home'; // 从哪个页面进入设置
+
+// 游戏页右上角「设置」按钮区域（主页与面容入口统一收进设置页）
+const gameSettingsBtn = {
   x: screenW - 64,
   y: 28,
   w: 56,
@@ -112,20 +185,20 @@ const resetBtn = {
 
 // 布局计算
 const tabLayout = {
-  top: scene.top + scene.size + 6,
-  h: 32,
+  top: tabsTopY,
+  h: tabsLayoutH,
   left: 12,
   gap: 8
 };
 const listLayout = {
-  top: tabLayout.top + tabLayout.h + 8,
+  top: tabLayout.top + tabLayout.h + listGap,
   left: 12,
   right: 12,
-  footerH: 28
+  footerH: footerH
 };
 
 function getRowHeight(count) {
-  return (screenH - listLayout.top - 8 - listLayout.footerH) / count;
+  return (screenH - listLayout.top - listBottomPad - listLayout.footerH) / count;
 }
 
 // 底部合计栏：所有设施每秒总产出 + 点击收益
@@ -243,13 +316,15 @@ function drawTop() {
   ctx.textAlign = 'right';
   ctx.fillText('每秒 +' + formatNum(stats.perSecond), screenW - 20, 64);
 
-  // 重置按钮
+  // 右上角「设置」按钮（返回主页、更换面容等入口已收进设置页）
+  const sb = gameSettingsBtn;
   ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  ctx.fillRect(resetBtn.x, resetBtn.y - resetBtn.h / 2, resetBtn.w, resetBtn.h);
+  ctx.fillRect(sb.x, sb.y - sb.h / 2, sb.w, sb.h);
   ctx.fillStyle = '#ddd';
   ctx.font = '14px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('重置', resetBtn.x + resetBtn.w / 2, resetBtn.y);
+  ctx.textBaseline = 'middle';
+  ctx.fillText('设置', sb.x + sb.w / 2, sb.y);
 }
 
 // 获取当前境界对应的特效配置
@@ -292,8 +367,8 @@ function emitParticles(dt, fx) {
   particleAcc += dt * fx.particles;
   while (particleAcc >= 1) {
     particleAcc -= 1;
-    const px = scene.cx + (Math.random() - 0.5) * scene.size * 0.66;
-    const py = scene.top + scene.size * (0.62 + Math.random() * 0.26);
+    const px = scene.cx + (Math.random() - 0.5) * scene.size * 0.62;
+    const py = scene.boxTop + scene.size * (0.62 + Math.random() * 0.28);
     spawnParticle(fx, px, py, false);
   }
 }
@@ -338,7 +413,7 @@ function drawFacilities(dt) {
     }
   }
 
-  const baseSize = scene.size * 0.25;
+  const baseSize = Math.min(screenW * 0.175, scene.h * 0.27, 68);
   for (let i = 0; i < count; i++) {
     const p = facilityAnim[i];
     const owned = state.buildings[i] || 0;
@@ -351,8 +426,8 @@ function drawFacilities(dt) {
     const e = 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);
     const size = baseSize * e * (1 + 0.15 * facilityPulse[i]);
     const bob = Math.sin(animTime * 1.8 + i * 1.25) * scene.size * 0.012;
-    const x = scene.cx + slot.x * scene.size;
-    const y = scene.top + slot.y * scene.size + bob;
+    const x = scene.cx + slot.x * screenW;
+    const y = scene.top + slot.y * scene.h + bob;
 
     ctx.globalAlpha = Math.min(1, p * 1.6);
     // 柔和底光
@@ -385,26 +460,1207 @@ function drawFacilities(dt) {
   }
 }
 
-// 绘制中央仙人场景（替代原打坐按钮）
+// 获取离屏画布（小游戏中第二次及之后调用 wx.createCanvas 创建的是离屏画布）
+function getOffscreenCanvas(size) {
+  const c = wx.createCanvas();
+  c.width = size;
+  c.height = size;
+  return c;
+}
+
+// 将用户照片离线合成为脸部贴图：居中裁切 → 椭圆羽化 → 叠加光影 → 盖回刘海
+function composeFacePatch() {
+  if (!facePhotoImg) return;
+  const N = 256;
+  if (!faceCanvas) {
+    faceCanvas = getOffscreenCanvas(N);
+    faceCtx = faceCanvas.getContext('2d');
+  }
+  const fc = faceCtx;
+  fc.clearRect(0, 0, N, N);
+
+  // 1. 照片等比铺满并适度放大取景，让人脸填满椭圆区域（避免带入照片背景）
+  const iw = facePhotoImg.width || N;
+  const ih = facePhotoImg.height || N;
+  const sc = Math.max(N / iw, N / ih) * 1.32;
+  const dw = iw * sc;
+  const dh = ih * sc;
+  const dx = N / 2 - dw * 0.5;
+  const dy = N / 2 - dh * 0.46; // 人脸通常位于照片中偏上位置
+  fc.drawImage(facePhotoImg, dx, dy, dw, dh);
+
+  // 2. 读取像素做椭圆羽化 + 3D 光影融合
+  let imgData = null;
+  try {
+    imgData = fc.getImageData(0, 0, N, N);
+  } catch (e) {
+    imgData = null;
+  }
+  if (imgData) {
+    const data = imgData.data;
+    let shadeData = null;
+    if (faceShadeReady) {
+      if (!faceScratch) faceScratch = getOffscreenCanvas(N);
+      const sctx = faceScratch.getContext('2d');
+      sctx.clearRect(0, 0, N, N);
+      sctx.drawImage(
+        faceShadeImg,
+        FACE_PATCH.x,
+        FACE_PATCH.y,
+        FACE_PATCH.size,
+        FACE_PATCH.size,
+        0,
+        0,
+        N,
+        N
+      );
+      try {
+        shadeData = sctx.getImageData(0, 0, N, N).data;
+      } catch (e2) {
+        shadeData = null;
+      }
+    }
+    const cx = N / 2;
+    const cy = N / 2;
+    const rx = N * (48 / 112); // 脸部椭圆横半径（对应立绘 48px）
+    const ry = N * (45 / 112); // 脸部椭圆纵半径（对应立绘 45px）
+    const SOLID = 0.8; // 80% 以内完全显示，外圈平滑羽化
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const idx = (y * N + x) * 4;
+        const nx = (x + 0.5 - cx) / rx;
+        const ny = (y + 0.5 - cy) / ry;
+        const d = Math.sqrt(nx * nx + ny * ny);
+        let a = 0;
+        if (d <= SOLID) {
+          a = 1;
+        } else if (d < 1) {
+          const t = (1 - d) / (1 - SOLID);
+          a = t * t * (3 - 2 * t);
+        }
+        if (a <= 0) {
+          data[idx + 3] = 0;
+          continue;
+        }
+        if (shadeData) {
+          // 白模光影映射为压暗系数：额头受光最亮、下巴/侧脸更暗，增强立体融合
+          let f = 0.62 + 0.42 * ((shadeData[idx] - 160) / 95);
+          if (f < 0.66) f = 0.66;
+          if (f > 1) f = 1;
+          data[idx] = Math.min(255, data[idx] * f);
+          data[idx + 1] = Math.min(255, data[idx + 1] * f);
+          data[idx + 2] = Math.min(255, data[idx + 2] * f);
+        }
+        data[idx + 3] = Math.round(data[idx + 3] * a);
+      }
+    }
+    fc.putImageData(imgData, 0, 0);
+  } else {
+    // 低版本环境兜底：椭圆裁剪替换
+    fc.clearRect(0, 0, N, N);
+    fc.save();
+    fc.beginPath();
+    fc.ellipse(N / 2, N / 2, N * (48 / 112), N * (45 / 112), 0, 0, Math.PI * 2);
+    fc.clip();
+    fc.drawImage(facePhotoImg, dx, dy, dw, dh);
+    fc.restore();
+  }
+
+  // 3. 最上层盖回刘海与鬓发，让照片自然嵌入发型
+  if (faceHairReady) {
+    fc.drawImage(
+      faceHairImg,
+      FACE_PATCH.x,
+      FACE_PATCH.y,
+      FACE_PATCH.size,
+      FACE_PATCH.size,
+      0,
+      0,
+      N,
+      N
+    );
+  }
+}
+
+// 加载用户照片并合成
+function loadFacePhoto(path, onDone) {
+  const img = wx.createImage();
+  img.onload = function () {
+    facePhotoImg = img;
+    customFaceActive = true;
+    composeFacePatch();
+    if (onDone) onDone(true);
+  };
+  img.onerror = function () {
+    if (onDone) onDone(false);
+  };
+  img.src = path;
+}
+
+// 将选中照片持久化到用户本地文件目录
+function persistFacePhoto(tempPath) {
+  try {
+    const fs = wx.getFileSystemManager();
+    const dataPath = wx.env && wx.env.USER_DATA_PATH;
+    if (fs && dataPath) {
+      const m = /\.([a-zA-Z0-9]+)$/.exec(tempPath);
+      const ext = m ? '.' + m[1].toLowerCase() : '.jpg';
+      const dest = dataPath + '/xiuxian_face' + ext;
+      if (savedFacePath && savedFacePath !== dest) {
+        try {
+          fs.unlinkSync(savedFacePath);
+        } catch (e) {}
+      }
+      fs.copyFileSync(tempPath, dest);
+      savedFacePath = dest;
+      wx.setStorageSync(FACE_KEY, dest);
+      return dest;
+    }
+  } catch (e) {
+    // 兜底：仅保存临时路径（本次运行有效）
+  }
+  savedFacePath = tempPath;
+  try {
+    wx.setStorageSync(FACE_KEY, tempPath);
+  } catch (e2) {}
+  return tempPath;
+}
+
+// 选择照片
+function pickFacePhoto() {
+  function handlePath(path) {
+    if (!path) return;
+    const savedPath = persistFacePhoto(path);
+    loadFacePhoto(savedPath, function (ok) {
+      wx.showToast({ title: ok ? '面容已更新' : '照片加载失败', icon: 'none' });
+    });
+  }
+  if (typeof wx.chooseMedia === 'function') {
+    wx.chooseMedia({
+      count: 1,
+      mediaType: ['image'],
+      sourceType: ['album', 'camera'],
+      sizeType: ['compressed'],
+      success: function (res) {
+        const files = (res && res.tempFiles) || [];
+        if (files[0] && files[0].tempFilePath) handlePath(files[0].tempFilePath);
+      }
+    });
+    return;
+  }
+  if (typeof wx.chooseImage === 'function') {
+    wx.chooseImage({
+      count: 1,
+      sourceType: ['album', 'camera'],
+      sizeType: ['compressed'],
+      success: function (res) {
+        const paths = (res && res.tempFilePaths) || [];
+        if (paths[0]) handlePath(paths[0]);
+      }
+    });
+    return;
+  }
+  wx.showToast({ title: '当前环境不支持选图', icon: 'none' });
+}
+
+// 恢复默认面容并清理本地缓存文件
+function clearCustomFace() {
+  customFaceActive = false;
+  facePhotoImg = null;
+  if (faceCtx) faceCtx.clearRect(0, 0, 256, 256);
+  try {
+    wx.removeStorageSync(FACE_KEY);
+  } catch (e) {}
+  try {
+    const fs = wx.getFileSystemManager();
+    if (savedFacePath && fs) fs.unlinkSync(savedFacePath);
+  } catch (e2) {}
+  savedFacePath = '';
+}
+
+// 绘制仙人立绘（含自定义面容融合层与眉心灵印），锚定双脚
+function drawImmortalSprite(cx, boxBottom, S, k, bobY, realmIdx) {
+  const drawW = S * k;
+  const drawBottom = boxBottom + S * 0.092 * (k - 1) + bobY;
+  const spriteTop = drawBottom - S * k;
+  const spriteLeft = cx - drawW / 2;
+  if (immortalReady[realmIdx]) {
+    ctx.drawImage(immortalImgs[realmIdx], spriteLeft, spriteTop, drawW, S * k);
+  } else {
+    // 图片加载中占位
+    ctx.fillStyle = '#c98a2e';
+    ctx.beginPath();
+    ctx.arc(cx, boxBottom - S * 0.45, S * 0.2 * k, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 自定义面容融合层（照片 + 光影 + 刘海）
+  if (customFaceActive && facePhotoImg && faceCanvas) {
+    const unit = (S * k) / 512;
+    ctx.drawImage(
+      faceCanvas,
+      spriteLeft + FACE_PATCH.x * unit,
+      spriteTop + FACE_PATCH.y * unit,
+      FACE_PATCH.size * unit,
+      FACE_PATCH.size * unit
+    );
+    // 境界灵印（眉心光点）绘制在面容之上
+    const mark = FACE_MARKS[realmIdx];
+    if (mark) {
+      const mx = spriteLeft + 256 * unit;
+      const my = spriteTop + 175 * unit;
+      const mr = 10 * unit;
+      const mp = 0.82 + 0.18 * Math.sin(animTime * 2.6);
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.scale(1, 1.3);
+      const mg = ctx.createRadialGradient(0, 0, 0, 0, 0, mr);
+      mg.addColorStop(0, mark.inner);
+      mg.addColorStop(1, mark.outer);
+      ctx.globalAlpha = mp;
+      ctx.fillStyle = mg;
+      ctx.beginPath();
+      ctx.arc(0, 0, mr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+// 绘制按境界旋转的环绕灵环（筑基起）
+function drawAuraRings(cx, headY, S, realmIdx, fx) {
+  if (!fx.ring) return;
+  const ringR = fx.ringR * S;
+  ctx.save();
+  ctx.translate(cx, headY);
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = fx.ring;
+  const dir = realmIdx % 2 === 0 ? 1 : -1;
+  for (let a = 0; a < 3; a++) {
+    const start = animTime * 0.9 * dir + a * (Math.PI * 2 / 3);
+    ctx.globalAlpha = 0.5 + 0.18 * Math.sin(animTime * 2 + a);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR, start, start + 0.85);
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+// ===== 主页面 =====
+let homeTipAcc = 0;
+
+function getHomeLayout() {
+  const W = screenW;
+  const H = screenH;
+  const titleY = Math.max(74, H * 0.15);
+  const subY = titleY + 44;
+  const primary = { w: Math.min(240, W - 88), h: 52 };
+  primary.x = (W - primary.w) / 2;
+  primary.y = H - 192;
+  const face = { w: 186, h: 42 };
+  face.x = (W - face.w) / 2;
+  face.y = H - 128;
+  const reset = { x: W / 2 - 50, y: H - 66, w: 100, h: 26 };
+  const infoY = primary.y - 34;
+  const boxBottom = infoY - 14;
+  const S = Math.min(W * 0.8, (boxBottom - subY - 8) / 0.842, 310);
+  return { titleY, subY, primary, face, reset, infoY, boxBottom, S };
+}
+
+function hasSaveProgress() {
+  return (
+    (state.totalLingqi || 0) > 0 ||
+    (state.clicks || 0) > 0 ||
+    (state.realm || 0) > 0 ||
+    (state.lingqi || 0) > 0
+  );
+}
+
+function inRect(r, tx, ty) {
+  return tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h;
+}
+
+// 远山剪影
+function drawRidge(points, fill) {
+  ctx.beginPath();
+  ctx.moveTo(0, screenH);
+  ctx.lineTo(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length - 1; i++) {
+    const xc = (points[i][0] + points[i + 1][0]) / 2;
+    const yc = (points[i][1] + points[i + 1][1]) / 2;
+    ctx.quadraticCurveTo(points[i][0], points[i][1], xc, yc);
+  }
+  ctx.lineTo(screenW, screenH);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+// 缓慢飘动的云雾
+function drawMist() {
+  const W = screenW;
+  const H = screenH;
+  const blobs = [
+    { x: ((animTime * 7 + 40) % (W + 240)) - 120, y: H * 0.58, r: 110, a: 0.26 },
+    { x: W - (((animTime * 5 + 160) % (W + 260)) - 130), y: H * 0.7, r: 130, a: 0.22 },
+    { x: ((animTime * 4 + 300) % (W + 220)) - 110, y: H * 0.82, r: 120, a: 0.2 }
+  ];
+  for (let i = 0; i < blobs.length; i++) {
+    const b = blobs[i];
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.scale(1, 0.34);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, b.r);
+    g.addColorStop(0, 'rgba(255, 255, 255, ' + b.a + ')');
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, b.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// 主页灵气光点
+function emitHomeParticles(dt, fx, L) {
+  homeTipAcc += dt * (fx.particles * 0.5 + 2);
+  while (homeTipAcc >= 1) {
+    homeTipAcc -= 1;
+    const px = Math.random() * screenW;
+    const py = L.boxBottom - Math.random() * (L.boxBottom - L.subY - 10);
+    spawnParticle(fx, px, py, false);
+  }
+}
+
+// 绘制主页面
+function drawHome(dt) {
+  const L = getHomeLayout();
+  const rf = getRealmFx();
+  const fx = rf.fx;
+  const realmIdx = rf.idx;
+  const W = screenW;
+  const H = screenH;
+
+  // 背景渐变
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#f8f2e3');
+  bg.addColorStop(0.55, '#f2e9d2');
+  bg.addColorStop(1, '#e7d9bc');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // 远山与云雾
+  drawRidge(
+    [[0, H * 0.64], [W * 0.22, H * 0.54], [W * 0.46, H * 0.63], [W * 0.72, H * 0.51], [W, H * 0.62]],
+    'rgba(214, 193, 150, 0.42)'
+  );
+  drawRidge(
+    [[0, H * 0.74], [W * 0.28, H * 0.66], [W * 0.55, H * 0.73], [W * 0.82, H * 0.65], [W, H * 0.72]],
+    'rgba(203, 178, 130, 0.4)'
+  );
+  drawRidge(
+    [[0, H * 0.86], [W * 0.3, H * 0.79], [W * 0.62, H * 0.85], [W, H * 0.79]],
+    'rgba(188, 160, 110, 0.34)'
+  );
+  const fxOn = !settings.lowFx;
+  if (fxOn) drawMist();
+
+  // 仙人光晕
+  const S = L.S;
+  const cx = W / 2;
+  const headY = L.boxBottom - S + S * 0.392;
+  const pulse = fxOn ? 0.85 + 0.15 * Math.sin(animTime * 2.2 + realmIdx) : 0.85;
+  const glowR = S * 0.6;
+  const glow = ctx.createRadialGradient(cx, headY, S * 0.06, cx, headY, glowR);
+  glow.addColorStop(0, fx.glow + (fx.glowA * pulse).toFixed(3) + ')');
+  glow.addColorStop(0.55, fx.glow + (fx.glowA * 0.45 * pulse).toFixed(3) + ')');
+  glow.addColorStop(1, fx.glow + '0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(cx, headY, glowR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 环绕灵环与仙人立绘
+  if (fxOn) drawAuraRings(cx, headY, S, realmIdx, fx);
+  const bobY = Math.sin(animTime * 1.5) * S * 0.012;
+  drawImmortalSprite(cx, L.boxBottom, S, 1, bobY, realmIdx);
+
+  // 灵气光点
+  if (fxOn) {
+    emitHomeParticles(dt, fx, L);
+    drawParticles(dt);
+  } else if (particles.length) {
+    particles = [];
+  }
+
+  // 标题与装饰
+  const titleSize = Math.min(42, W * 0.112);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold ' + titleSize + 'px serif';
+  ctx.fillStyle = 'rgba(201, 160, 70, 0.35)';
+  ctx.fillText('修仙挂机录', W / 2 + 1.5, L.titleY + 2.5);
+  ctx.fillStyle = '#3a2a1a';
+  ctx.fillText('修仙挂机录', W / 2, L.titleY);
+
+  const lineW = Math.min(150, W * 0.4);
+  const lineY = L.titleY + 30;
+  ctx.strokeStyle = '#c9a452';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(W / 2 - lineW / 2, lineY);
+  ctx.lineTo(W / 2 - 10, lineY);
+  ctx.moveTo(W / 2 + 10, lineY);
+  ctx.lineTo(W / 2 + lineW / 2, lineY);
+  ctx.stroke();
+  ctx.fillStyle = '#c9a452';
+  ctx.beginPath();
+  ctx.arc(W / 2, lineY, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#8a7658';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('一念入道 · 挂机修仙', W / 2, L.subY);
+
+  // 当前境界信息胶囊
+  const info = logic.getRealmInfo(state);
+  const infoText = '当前境界 · ' + info.current.name + '　每秒 +' + formatNum(stats.perSecond);
+  ctx.font = '13px sans-serif';
+  const pillW = ctx.measureText(infoText).width + 30;
+  const pillH = 28;
+  ctx.fillStyle = 'rgba(58, 42, 26, 0.08)';
+  ctx.fillRect(W / 2 - pillW / 2, L.infoY - pillH / 2, pillW, pillH);
+  ctx.fillStyle = '#5a4327';
+  ctx.fillText(infoText, W / 2, L.infoY + 0.5);
+
+  // 主按钮：开始 / 继续修炼
+  const p = L.primary;
+  ctx.fillStyle = 'rgba(107, 68, 22, 0.22)';
+  ctx.fillRect(p.x + 2, p.y + 4, p.w, p.h);
+  const pg = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+  pg.addColorStop(0, '#e8b45a');
+  pg.addColorStop(1, '#c98a2e');
+  ctx.fillStyle = pg;
+  ctx.fillRect(p.x, p.y, p.w, p.h);
+  ctx.strokeStyle = 'rgba(107, 68, 22, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
+  ctx.fillStyle = '#fffaf0';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(hasSaveProgress() ? '继续修炼' : '开始修炼', p.x + p.w / 2, p.y + p.h / 2 + 1);
+
+  // 次要按钮：自定义面容
+  const f = L.face;
+  ctx.fillStyle = '#fffaf0';
+  ctx.fillRect(f.x, f.y, f.w, f.h);
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(f.x + 0.5, f.y + 0.5, f.w - 1, f.h - 1);
+  ctx.fillStyle = '#5a4327';
+  ctx.font = 'bold 15px sans-serif';
+  ctx.fillText(
+    customFaceActive ? '更换面容 · 已自定义' : '自定义面容',
+    f.x + f.w / 2,
+    f.y + f.h / 2 + 0.5
+  );
+
+  // 底部重置与小字
+  ctx.fillStyle = '#8a7658';
+  ctx.font = '12px sans-serif';
+  ctx.fillText('重置存档', W / 2, L.reset.y + L.reset.h / 2);
+  ctx.fillStyle = '#a8957a';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('本地单机 · 自动存档', W / 2, H - 24);
+
+  // 右上角设置按钮
+  const sb = homeSettingsBtn;
+  roundRectPath(sb.x, sb.y, sb.w, sb.h, sb.h / 2);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#5a4327';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('设置', sb.x + sb.w / 2, sb.y + sb.h / 2 + 0.5);
+}
+
+// 面容入口：已设置时询问换照片或恢复默认
+function openFaceMenu() {
+  if (customFaceActive) {
+    wx.showModal({
+      title: '自定义面容',
+      content: '已设置自定义面容，要换一张照片还是恢复默认？',
+      cancelText: '换照片',
+      confirmText: '恢复默认',
+      success: function (res) {
+        if (res.confirm) {
+          clearCustomFace();
+          wx.showToast({ title: '已恢复默认面容', icon: 'none' });
+        } else if (res.cancel) {
+          pickFacePhoto();
+        }
+      }
+    });
+  } else {
+    pickFacePhoto();
+  }
+}
+
+// 重置全部进度
+function resetGameState() {
+  state = storage.resetState();
+  state.floatTexts = [];
+  activeTab = 'building';
+  for (let i = 0; i < facilityAnim.length; i++) {
+    facilityAnim[i] = 0;
+    facilityPulse[i] = 0;
+  }
+  particles = [];
+  particleAcc = 0;
+  homeTipAcc = 0;
+  recalc();
+  lastTick = Date.now();
+  storage.saveState(state);
+}
+
+// 进入游戏页
+function enterGame() {
+  page = 'game';
+  recalc();
+  settleOffline();
+  audio.resumeOnShow();
+  lastTick = Date.now();
+}
+
+// 返回主页面
+function backHome() {
+  storage.saveState(state);
+  page = 'home';
+  particles = [];
+}
+
+// 打开设置页（记录返回来源：主页 / 游戏页）
+function openSettings(from) {
+  settingsReturnPage = from || 'home';
+  page = 'settings';
+  activeHelp = null;
+  activeSlider = null;
+}
+
+// 关闭设置页并返回来源页面
+function closeSettings() {
+  if (settingsReturnPage === 'game') {
+    enterGame();
+  } else {
+    page = 'home';
+  }
+}
+
+// 主页面触摸处理
+function handleHomeTouch(tx, ty) {
+  const L = getHomeLayout();
+  if (inRect(homeSettingsBtn, tx, ty)) {
+    openSettings('home');
+    return;
+  }
+  if (inRect(L.primary, tx, ty)) {
+    enterGame();
+    return;
+  }
+  if (inRect(L.face, tx, ty)) {
+    openFaceMenu();
+    return;
+  }
+  if (inRect(L.reset, tx, ty)) {
+    wx.showModal({
+      title: '重置存档',
+      content: '确定清空所有进度重新开始吗？该操作无法撤销。',
+      confirmText: '重置',
+      confirmColor: '#e64340',
+      success: function (res) {
+        if (!res.confirm) return;
+        resetGameState();
+        wx.showToast({ title: '已重置', icon: 'none' });
+      }
+    });
+  }
+}
+
+// ===== 设置页面绘制与交互 =====
+function roundRectPath(x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  ctx.lineTo(x + rr, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+  ctx.lineTo(x, y + rr);
+  ctx.quadraticCurveTo(x, y, x + rr, y);
+  ctx.closePath();
+}
+
+function getSettingsLayout() {
+  const W = screenW;
+  const H = screenH;
+  const cardX = 18;
+  const cardW = W - 36;
+  const pad = 14;
+  const rowX = cardX + pad;
+  const rowW = cardW - pad * 2;
+  const swW = 46;
+  const swH = 26;
+  const contentH = 462;
+  const top = Math.max(60, (H - contentH) / 2 + 4);
+  let y = top;
+
+  const L = { backBtn: { x: 16, y: 28, w: 62, h: 30 } };
+
+  // 音频
+  L.audioTitleY = y + 14;
+  y += 24;
+  L.bgmRow = { x: rowX, y: y, w: rowW, h: 36 };
+  L.bgmToggle = { x: rowX + rowW - swW, y: y + 5, w: swW, h: swH };
+  y += 36;
+  L.bgmSlider = { x: rowX, y: y, w: rowW, h: 42 };
+  y += 42;
+  L.sfxRow = { x: rowX, y: y, w: rowW, h: 36 };
+  L.sfxToggle = { x: rowX + rowW - swW - 52, y: y + 5, w: swW, h: swH };
+  L.sfxListen = { x: rowX + rowW - 46, y: y + 4, w: 46, h: 28 };
+  y += 36;
+  L.sfxSlider = { x: rowX, y: y, w: rowW, h: 42 };
+  y += 48;
+
+  // 体验
+  L.expTitleY = y + 14;
+  y += 24;
+  L.vibrateRow = { x: rowX, y: y, w: rowW, h: 36 };
+  L.vibrateToggle = { x: rowX + rowW - swW, y: y + 5, w: swW, h: swH };
+  y += 36;
+  L.lowFxRow = { x: rowX, y: y, w: rowW, h: 38 };
+  L.lowFxToggle = { x: rowX + rowW - swW, y: y + 6, w: swW, h: swH };
+  y += 38;
+  L.resetBtn = { x: rowX, y: y + 3, w: rowW, h: 32 };
+  y += 40;
+
+  // 快捷入口：更换面容 / 返回主页
+  L.otherTitleY = y + 14;
+  y += 24;
+  const halfW = (rowW - 10) / 2;
+  L.faceBtnRow = { x: rowX, y: y, w: halfW, h: 32 };
+  L.homeBtnRow = { x: rowX + halfW + 10, y: y, w: halfW, h: 32 };
+  y += 32;
+
+  // 关于与帮助
+  L.aboutTitleY = y + 14;
+  y += 24;
+  L.helpBtn = { x: rowX, y: y, w: halfW, h: 32 };
+  L.privacyBtn = { x: rowX + halfW + 10, y: y, w: halfW, h: 32 };
+  y += 32;
+  L.versionY = y + 14;
+  L.endY = y + 26;
+  L.card = { x: cardX, y: top - 8, w: cardW, h: L.endY - top + 20 };
+  return L;
+}
+
+function drawSwitchRect(r, on, disabled) {
+  const rad = r.h / 2;
+  roundRectPath(r.x, r.y, r.w, r.h, rad);
+  ctx.fillStyle = disabled ? '#cfc6b2' : on ? '#d9922e' : '#c9bfae';
+  ctx.fill();
+  const knobR = rad - 3;
+  const knobX = on ? r.x + r.w - rad : r.x + rad;
+  ctx.beginPath();
+  ctx.arc(knobX, r.y + rad, knobR, 0, Math.PI * 2);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+}
+
+function drawSliderRow(rect, label, value, disabled) {
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = disabled ? '#b5a88f' : '#5a4327';
+  ctx.font = '13px sans-serif';
+  ctx.fillText(label, rect.x, rect.y + 12);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = disabled ? '#b5a88f' : '#8a7658';
+  ctx.fillText(Math.round(value * 100) + '%', rect.x + rect.w, rect.y + 12);
+  const ty = rect.y + 29;
+  const th = 6;
+  roundRectPath(rect.x, ty - th / 2, rect.w, th, th / 2);
+  ctx.fillStyle = disabled ? '#ece3d0' : '#e3d6bb';
+  ctx.fill();
+  if (value > 0) {
+    roundRectPath(rect.x, ty - th / 2, Math.max(th, rect.w * value), th, th / 2);
+    ctx.fillStyle = disabled ? '#c9bfae' : '#d9922e';
+    ctx.fill();
+  }
+  const knobX = rect.x + rect.w * value;
+  ctx.beginPath();
+  ctx.arc(knobX, ty, 9, 0, Math.PI * 2);
+  ctx.fillStyle = disabled ? '#f4ede0' : '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = disabled ? '#c9bfae' : '#d9922e';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // 恢复左对齐，避免影响后续行文字
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+}
+
+const HELP_TEXT = {
+  help: {
+    title: '玩法说明',
+    body:
+      '点击仙人凝聚灵气，购买设施可自动产出，功法可提升效率；灵气足够时在「境界」页突破，境界越高产量倍率越高、仙人气势越强。\n离线收益效率 50%（上限 8 小时），进度自动保存在本机；主页可更换面容或重置存档。'
+  },
+  privacy: {
+    title: '隐私说明',
+    body:
+      '本游戏为本地单机游戏，不联网、不上传任何数据。\n存档与设置仅保存在您的设备本地；自定义面容照片只在本地合成并保存在小游戏私有目录，不会上传服务器。\n可随时在主页重置存档或恢复默认面容来清除相关数据。'
+  }
+};
+
+function getHelpLayout() {
+  const w = Math.min(screenW - 48, 330);
+  const x = (screenW - w) / 2;
+  const y = Math.max(80, screenH * 0.16);
+  const h = screenH - y * 2;
+  const bw = Math.min(160, w - 60);
+  const bh = 40;
+  return { x, y, w, h, btn: { x: (screenW - bw) / 2, y: y + h - bh - 18, w: bw, h: bh } };
+}
+
+function drawWrappedLines(text, x, y, maxWidth, lineHeight) {
+  const paras = text.split('\n');
+  let cy = y;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  for (let p = 0; p < paras.length; p++) {
+    let line = '';
+    const para = paras[p];
+    for (let i = 0; i < para.length; i++) {
+      const ch = para[i];
+      const test = line + ch;
+      const noLineStart = '，。、；：！？）》」』】%'.indexOf(ch) >= 0;
+      if (ctx.measureText(test).width > maxWidth && line !== '' && !noLineStart) {
+        ctx.fillText(line, x, cy);
+        cy += lineHeight;
+        line = ch;
+      } else {
+        line = test;
+      }
+    }
+    if (line !== '') {
+      ctx.fillText(line, x, cy);
+      cy += lineHeight;
+    }
+    cy += 4;
+  }
+  return cy;
+}
+
+function drawHelpOverlay() {
+  const hl = getHelpLayout();
+  ctx.fillStyle = 'rgba(30, 20, 10, 0.55)';
+  ctx.fillRect(0, 0, screenW, screenH);
+
+  roundRectPath(hl.x, hl.y, hl.w, hl.h, 12);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  const content = HELP_TEXT[activeHelp];
+  ctx.fillStyle = '#3a2a1a';
+  ctx.font = 'bold 19px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(content.title, screenW / 2, hl.y + 32);
+
+  ctx.strokeStyle = '#eadfc8';
+  ctx.beginPath();
+  ctx.moveTo(hl.x + 22, hl.y + 54);
+  ctx.lineTo(hl.x + hl.w - 22, hl.y + 54);
+  ctx.stroke();
+
+  ctx.fillStyle = '#5a4327';
+  ctx.font = '13px sans-serif';
+  drawWrappedLines(content.body, hl.x + 22, hl.y + 68, hl.w - 44, 21);
+
+  const btn = hl.btn;
+  roundRectPath(btn.x, btn.y, btn.w, btn.h, 8);
+  ctx.fillStyle = '#d9922e';
+  ctx.fill();
+  ctx.fillStyle = '#fffaf0';
+  ctx.font = 'bold 15px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('我知道了', btn.x + btn.w / 2, btn.y + btn.h / 2 + 0.5);
+}
+
+function drawSettings() {
+  const W = screenW;
+  const H = screenH;
+  const L = getSettingsLayout();
+
+  // 背景
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#f8f2e3');
+  bg.addColorStop(0.55, '#f2e9d2');
+  bg.addColorStop(1, '#e7d9bc');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  drawRidge(
+    [[0, H * 0.8], [W * 0.26, H * 0.72], [W * 0.6, H * 0.8], [W, H * 0.73]],
+    'rgba(203, 178, 130, 0.28)'
+  );
+
+  // 顶部返回与标题
+  const bb = L.backBtn;
+  roundRectPath(bb.x, bb.y, bb.w, bb.h, 15);
+  ctx.fillStyle = 'rgba(255, 250, 240, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#5a4327';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('‹ 返回', bb.x + bb.w / 2, bb.y + bb.h / 2 + 0.5);
+
+  ctx.fillStyle = '#3a2a1a';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText('设置', W / 2, bb.y + bb.h / 2 + 1);
+
+  // 设置卡片
+  roundRectPath(L.card.x, L.card.y, L.card.w, L.card.h, 14);
+  ctx.fillStyle = 'rgba(255, 250, 240, 0.78)';
+  ctx.fill();
+  ctx.strokeStyle = '#e2d4b6';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  const rowX = L.bgmRow.x;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  // 分组标题
+  ctx.fillStyle = '#8a7658';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('音频', rowX, L.audioTitleY);
+  ctx.fillText('体验', rowX, L.expTitleY);
+  ctx.fillText('快捷入口', rowX, L.otherTitleY);
+  ctx.fillText('关于与帮助', rowX, L.aboutTitleY);
+
+  // 背景音乐
+  ctx.fillStyle = '#3a2a1a';
+  ctx.font = '15px sans-serif';
+  ctx.fillText('背景音乐', rowX, L.bgmRow.y + L.bgmRow.h / 2);
+  drawSwitchRect(L.bgmToggle, settings.bgmOn, false);
+  drawSliderRow(L.bgmSlider, '背景音乐音量', settings.bgmVolume, !settings.bgmOn);
+
+  // 音效
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#3a2a1a';
+  ctx.font = '15px sans-serif';
+  ctx.fillText('音效', rowX, L.sfxRow.y + L.sfxRow.h / 2);
+  drawSwitchRect(L.sfxToggle, settings.sfxOn, false);
+  roundRectPath(L.sfxListen.x, L.sfxListen.y, L.sfxListen.w, L.sfxListen.h, 14);
+  ctx.fillStyle = settings.sfxOn ? '#fffaf0' : '#f1ebdd';
+  ctx.fill();
+  ctx.strokeStyle = settings.sfxOn ? '#d9922e' : '#d9c7a3';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = settings.sfxOn ? '#b5741d' : '#b5a88f';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('试听', L.sfxListen.x + L.sfxListen.w / 2, L.sfxListen.y + L.sfxListen.h / 2 + 0.5);
+  ctx.textAlign = 'left';
+  drawSliderRow(L.sfxSlider, '音效音量', settings.sfxVolume, !settings.sfxOn);
+
+  // 震动反馈
+  ctx.fillStyle = '#3a2a1a';
+  ctx.font = '15px sans-serif';
+  ctx.fillText('震动反馈', rowX, L.vibrateRow.y + L.vibrateRow.h / 2);
+  drawSwitchRect(L.vibrateToggle, settings.vibrate, false);
+
+  // 省电模式
+  ctx.fillStyle = '#3a2a1a';
+  ctx.font = '15px sans-serif';
+  ctx.fillText('省电模式', rowX, L.lowFxRow.y + 12);
+  ctx.fillStyle = '#a8957a';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('减少粒子与动态光效，降低耗电', rowX, L.lowFxRow.y + 27);
+  drawSwitchRect(L.lowFxToggle, settings.lowFx, false);
+
+  // 恢复默认设置
+  const rb = L.resetBtn;
+  roundRectPath(rb.x, rb.y, rb.w, rb.h, 8);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#5a4327';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('恢复默认设置', rb.x + rb.w / 2, rb.y + rb.h / 2 + 0.5);
+
+  // 快捷入口：自定义面容 / 返回主页
+  const fb = L.faceBtnRow;
+  const hb = L.homeBtnRow;
+  roundRectPath(fb.x, fb.y, fb.w, fb.h, 8);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.stroke();
+  roundRectPath(hb.x, hb.y, hb.w, hb.h, 8);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.stroke();
+  ctx.fillStyle = '#5a4327';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText(
+    customFaceActive ? '更换面容' : '自定义面容',
+    fb.x + fb.w / 2,
+    fb.y + fb.h / 2 + 0.5
+  );
+  ctx.fillText('返回主页', hb.x + hb.w / 2, hb.y + hb.h / 2 + 0.5);
+
+  // 玩法说明 / 隐私说明
+  const helpR = L.helpBtn;
+  const privacyR = L.privacyBtn;
+  roundRectPath(helpR.x, helpR.y, helpR.w, helpR.h, 8);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.stroke();
+  roundRectPath(privacyR.x, privacyR.y, privacyR.w, privacyR.h, 8);
+  ctx.fillStyle = '#fffaf0';
+  ctx.fill();
+  ctx.strokeStyle = '#d9c7a3';
+  ctx.stroke();
+  ctx.fillStyle = '#5a4327';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('玩法说明', helpR.x + helpR.w / 2, helpR.y + helpR.h / 2 + 0.5);
+  ctx.fillText('隐私说明', privacyR.x + privacyR.w / 2, privacyR.y + privacyR.h / 2 + 0.5);
+
+  // 版本号
+  ctx.fillStyle = '#a8957a';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('版本 ' + APP_VERSION + ' · 本地单机 · 不上传数据', W / 2, L.versionY);
+
+  if (activeHelp) drawHelpOverlay();
+}
+
+function vibrateShort(type) {
+  if (!settings.vibrate) return;
+  if (typeof wx.vibrateShort !== 'function') return;
+  try {
+    wx.vibrateShort({ type: type || 'light' });
+  } catch (e) {}
+}
+
+function updateSliderValue(kind, tx) {
+  const L = getSettingsLayout();
+  const rect = kind === 'bgm' ? L.bgmSlider : L.sfxSlider;
+  const ratio = Math.max(0, Math.min(1, (tx - rect.x) / rect.w));
+  const v = Math.round(ratio * 100) / 100;
+  if (kind === 'bgm') settings.bgmVolume = v;
+  else settings.sfxVolume = v;
+  audio.applySettings(settings);
+  settingsMod.saveSettings(settings);
+}
+
+function handleSettingsTouch(tx, ty) {
+  if (activeHelp) {
+    const hl = getHelpLayout();
+    if (inRect(hl.btn, tx, ty)) activeHelp = null;
+    return;
+  }
+  const L = getSettingsLayout();
+
+  if (inRect(L.backBtn, tx, ty)) {
+    closeSettings();
+    return;
+  }
+  if (inRect(L.bgmRow, tx, ty)) {
+    settings.bgmOn = !settings.bgmOn;
+    audio.applySettings(settings);
+    settingsMod.saveSettings(settings);
+    return;
+  }
+  if (inRect(L.sfxListen, tx, ty)) {
+    audio.playSfx('buy', true);
+    return;
+  }
+  if (inRect(L.sfxRow, tx, ty)) {
+    settings.sfxOn = !settings.sfxOn;
+    audio.applySettings(settings);
+    settingsMod.saveSettings(settings);
+    if (settings.sfxOn) audio.playSfx('click');
+    return;
+  }
+  if (
+    inRect(
+      { x: L.bgmSlider.x, y: L.bgmSlider.y - 2, w: L.bgmSlider.w, h: L.bgmSlider.h + 4 },
+      tx,
+      ty
+    )
+  ) {
+    activeSlider = 'bgm';
+    updateSliderValue('bgm', tx);
+    return;
+  }
+  if (
+    inRect(
+      { x: L.sfxSlider.x, y: L.sfxSlider.y - 2, w: L.sfxSlider.w, h: L.sfxSlider.h + 4 },
+      tx,
+      ty
+    )
+  ) {
+    activeSlider = 'sfx';
+    updateSliderValue('sfx', tx);
+    return;
+  }
+  if (inRect(L.vibrateRow, tx, ty)) {
+    settings.vibrate = !settings.vibrate;
+    settingsMod.saveSettings(settings);
+    vibrateShort('light');
+    return;
+  }
+  if (inRect(L.lowFxRow, tx, ty)) {
+    settings.lowFx = !settings.lowFx;
+    settingsMod.saveSettings(settings);
+    if (settings.lowFx) particles = [];
+    return;
+  }
+  if (inRect(L.resetBtn, tx, ty)) {
+    settings = settingsMod.defaults();
+    settingsMod.saveSettings(settings);
+    audio.applySettings(settings);
+    wx.showToast({ title: '已恢复默认设置', icon: 'none' });
+    return;
+  }
+  if (inRect(L.faceBtnRow, tx, ty)) {
+    openFaceMenu();
+    return;
+  }
+  if (inRect(L.homeBtnRow, tx, ty)) {
+    backHome();
+    return;
+  }
+  if (inRect(L.helpBtn, tx, ty)) {
+    activeHelp = 'help';
+    return;
+  }
+  if (inRect(L.privacyBtn, tx, ty)) {
+    activeHelp = 'privacy';
+    return;
+  }
+}
+
+// 游戏页舞台背景：暖色渐变、远山剪影与缓慢飘动的云雾
+function drawSceneBackdrop() {
+  const W = screenW;
+  const H = scene.h;
+  const top = scene.top;
+  const bottom = scene.bottom;
+
+  const bg = ctx.createLinearGradient(0, top, 0, bottom);
+  bg.addColorStop(0, '#f8f3e4');
+  bg.addColorStop(1, '#eadcbd');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, top, W, H);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, top, W, H);
+  ctx.clip();
+
+  // 远山两层
+  ctx.beginPath();
+  ctx.moveTo(0, bottom);
+  ctx.lineTo(0, top + H * 0.72);
+  ctx.quadraticCurveTo(W * 0.16, top + H * 0.58, W * 0.34, top + H * 0.72);
+  ctx.quadraticCurveTo(W * 0.52, top + H * 0.86, W * 0.72, top + H * 0.66);
+  ctx.quadraticCurveTo(W * 0.88, top + H * 0.54, W, top + H * 0.68);
+  ctx.lineTo(W, bottom);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(203, 180, 134, 0.28)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(0, bottom);
+  ctx.lineTo(0, top + H * 0.86);
+  ctx.quadraticCurveTo(W * 0.22, top + H * 0.74, W * 0.45, top + H * 0.86);
+  ctx.quadraticCurveTo(W * 0.7, top + H * 0.96, W, top + H * 0.8);
+  ctx.lineTo(W, bottom);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(186, 160, 112, 0.24)';
+  ctx.fill();
+
+  // 云雾（省电模式关闭）
+  if (!settings.lowFx) {
+    const m1x = ((animTime * 9 + 30) % (W + 200)) - 100;
+    const m2x = W - (((animTime * 6 + 140) % (W + 220)) - 110);
+    const mists = [
+      { x: m1x, y: top + H * 0.68, r: 92, a: 0.3 },
+      { x: m2x, y: top + H * 0.8, r: 108, a: 0.24 }
+    ];
+    for (let i = 0; i < mists.length; i++) {
+      const m = mists[i];
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      ctx.scale(1, 0.32);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, m.r);
+      g.addColorStop(0, 'rgba(255, 255, 255, ' + m.a + ')');
+      g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, m.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+// 绘制中央仙人场景（舞台：仙人放大居中，设施环绕）
 function drawScene(dt) {
   const rf = getRealmFx();
   const fx = rf.fx;
   const realmIdx = rf.idx;
   const S = scene.size;
   const cx = scene.cx;
-  const bottom = scene.top + S;
-  const feetY = bottom - S * 0.092;
-  const headY = scene.top + S * 0.392;
+  const feetY = scene.boxBottom - S * 0.092;
+  const headY = scene.headY;
+  const fxOn = !settings.lowFx;
+
+  // 舞台背景
+  drawSceneBackdrop();
 
   // 境界灵光背景（呼吸脉动）
-  const pulse = 0.85 + 0.15 * Math.sin(animTime * 2.2 + realmIdx);
-  const glowR = S * 0.62;
+  const pulse = fxOn ? 0.85 + 0.15 * Math.sin(animTime * 2.2 + realmIdx) : 0.85;
+  const glowR = S * 0.64;
   const glow = ctx.createRadialGradient(cx, headY, S * 0.08, cx, headY, glowR);
   glow.addColorStop(0, fx.glow + (fx.glowA * pulse).toFixed(3) + ')');
   glow.addColorStop(0.55, fx.glow + (fx.glowA * 0.45 * pulse).toFixed(3) + ')');
   glow.addColorStop(1, fx.glow + '0)');
   ctx.fillStyle = glow;
-  ctx.fillRect(0, scene.top, screenW, S);
+  ctx.fillRect(0, scene.top, screenW, scene.h);
 
   // 地面投影
   ctx.save();
@@ -420,26 +1676,10 @@ function drawScene(dt) {
   drawFacilities(dt);
 
   // 环绕灵环（筑基起）
-  if (fx.ring) {
-    const ringR = fx.ringR * S;
-    ctx.save();
-    ctx.translate(cx, headY);
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = fx.ring;
-    const dir = realmIdx % 2 === 0 ? 1 : -1;
-    for (let a = 0; a < 3; a++) {
-      const start = animTime * 0.9 * dir + a * (Math.PI * 2 / 3);
-      ctx.globalAlpha = 0.5 + 0.18 * Math.sin(animTime * 2 + a);
-      ctx.beginPath();
-      ctx.arc(0, 0, ringR, start, start + 0.85);
-      ctx.stroke();
-    }
-    ctx.restore();
-    ctx.globalAlpha = 1;
-  }
+  if (fxOn) drawAuraRings(cx, headY, S, realmIdx, fx);
 
   // 元婴境界：环绕灵珠
-  if (realmIdx === 3) {
+  if (fxOn && realmIdx === 3) {
     for (let i = 0; i < 3; i++) {
       const ang = animTime * 0.8 + i * (Math.PI * 2 / 3);
       const ox = cx + Math.cos(ang) * S * 0.36;
@@ -452,7 +1692,7 @@ function drawScene(dt) {
   }
 
   // 化神境界：旋转金芒星点
-  if (realmIdx === 4) {
+  if (fxOn && realmIdx === 4) {
     for (let i = 0; i < 12; i++) {
       const ang = animTime * 0.5 + i * (Math.PI / 6);
       const rr = S * (i % 2 === 0 ? 0.35 : 0.37);
@@ -466,23 +1706,12 @@ function drawScene(dt) {
   }
 
   // 仙人立绘（上下轻浮 + 点击缩放，锚定双脚）
-  if (immortalReady[realmIdx]) {
-    const bobY = Math.sin(animTime * 1.5) * S * 0.012;
-    const k = pressScale;
-    const drawW = S * k;
-    const drawBottom = bottom + S * 0.092 * (k - 1) + bobY;
-    ctx.drawImage(immortalImgs[realmIdx], cx - drawW / 2, drawBottom - S * k, drawW, S * k);
-  } else {
-    // 图片加载中占位
-    ctx.fillStyle = '#c98a2e';
-    ctx.beginPath();
-    ctx.arc(cx, scene.top + S * 0.55, S * 0.2 * pressScale, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  const bobY = Math.sin(animTime * 1.5) * S * 0.012;
+  drawImmortalSprite(cx, scene.boxBottom, S, pressScale, bobY, realmIdx);
 
   // 金丹境界：丹田呼吸光
-  if (realmIdx === 2) {
-    const coreY = scene.top + S * 0.596 + Math.sin(animTime * 1.5) * S * 0.012;
+  if (fxOn && realmIdx === 2) {
+    const coreY = scene.boxTop + S * 0.596 + Math.sin(animTime * 1.5) * S * 0.012;
     const ca = 0.28 + 0.16 * Math.sin(animTime * 3.2);
     const cg = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, S * 0.12);
     cg.addColorStop(0, 'rgba(255, 224, 120, ' + ca.toFixed(3) + ')');
@@ -494,15 +1723,19 @@ function drawScene(dt) {
   }
 
   // 灵气粒子
-  emitParticles(dt, fx);
-  drawParticles(dt);
+  if (fxOn) {
+    emitParticles(dt, fx);
+    drawParticles(dt);
+  } else if (particles.length) {
+    particles = [];
+  }
 
   // 底部提示
   ctx.fillStyle = '#8a7658';
   ctx.font = '11px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('点击仙人打坐 · 每次 +' + formatClickPower(stats.clickPower) + ' 灵气', cx, scene.top + S - 4);
+  ctx.fillText('点击仙人打坐 · 每次 +' + formatClickPower(stats.clickPower) + ' 灵气', cx, scene.bottom - 4);
 }
 
 // 底部标签（修炼设施 / 功法 / 境界）
@@ -540,15 +1773,12 @@ function drawTabs() {
 // 境界页「突破」按钮的矩形位置（绘制与触摸共用）
 function getRealmButtonRect() {
   const y0 = listLayout.top + 6;
-  const h = screenH - y0 - 10;
   const bw = Math.min(200, screenW - 80);
-  const bh = 44;
-  const cx = screenW / 2;
-  const cy = y0 + h * 0.78;
-  return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+  const bh = 40;
+  return { x: screenW / 2 - bw / 2, y: y0 + 176, w: bw, h: bh };
 }
 
-// 绘制境界面板
+// 绘制境界面板（底部区域高度约 236px，采用固定偏移排版）
 function drawRealmPanel() {
   const left = listLayout.left;
   const w = screenW - left - listLayout.right;
@@ -567,31 +1797,31 @@ function drawRealmPanel() {
 
   // 当前境界
   ctx.fillStyle = '#8a7658';
-  ctx.font = '13px sans-serif';
-  ctx.fillText('当前境界', screenW / 2, y0 + h * 0.1);
+  ctx.font = '12px sans-serif';
+  ctx.fillText('当前境界', screenW / 2, y0 + 20);
 
   ctx.fillStyle = '#3a2a1a';
-  ctx.font = 'bold 34px sans-serif';
-  ctx.fillText(info.current.name, screenW / 2, y0 + h * 0.22);
+  ctx.font = 'bold 30px sans-serif';
+  ctx.fillText(info.current.name, screenW / 2, y0 + 46);
 
   ctx.fillStyle = '#d9922e';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText('全局产量倍率 ×' + info.current.multiplier, screenW / 2, y0 + h * 0.35);
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('全局产量倍率 ×' + info.current.multiplier, screenW / 2, y0 + 74);
 
   // 分割线
   ctx.strokeStyle = '#e3d6bb';
   ctx.beginPath();
-  ctx.moveTo(left + 20, y0 + h * 0.43);
-  ctx.lineTo(left + w - 20, y0 + h * 0.43);
+  ctx.moveTo(left + 20, y0 + 92);
+  ctx.lineTo(left + w - 20, y0 + 92);
   ctx.stroke();
 
   if (info.maxReached) {
     ctx.fillStyle = '#3a2a1a';
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText('已至化神，仙途无尽', screenW / 2, y0 + h * 0.6);
+    ctx.font = 'bold 17px sans-serif';
+    ctx.fillText('已至化神，仙途无尽', screenW / 2, y0 + 132);
     ctx.fillStyle = '#8a7658';
     ctx.font = '13px sans-serif';
-    ctx.fillText('你已站在此界巅峰', screenW / 2, y0 + h * 0.72);
+    ctx.fillText('你已站在此界巅峰', screenW / 2, y0 + 164);
     return;
   }
 
@@ -600,22 +1830,22 @@ function drawRealmPanel() {
 
   // 下一境界与所需灵气
   ctx.fillStyle = '#3a2a1a';
-  ctx.font = 'bold 17px sans-serif';
-  ctx.fillText('下一境界：' + next.name, screenW / 2, y0 + h * 0.52);
+  ctx.font = 'bold 16px sans-serif';
+  ctx.fillText('下一境界：' + next.name, screenW / 2, y0 + 114);
 
   ctx.fillStyle = '#8a7658';
-  ctx.font = '13px sans-serif';
+  ctx.font = '12px sans-serif';
   ctx.fillText(
     '突破所需灵气 ' + formatNum(next.requirement) + '（当前 ' + formatNum(state.lingqi) + '）',
     screenW / 2,
-    y0 + h * 0.6
+    y0 + 137
   );
 
   // 进度条
   const barW = w - 60;
   const barX = left + 30;
-  const barY = y0 + h * 0.66;
-  const barH = 14;
+  const barY = y0 + 154;
+  const barH = 12;
   ctx.fillStyle = '#e8dcc0';
   ctx.fillRect(barX, barY, barW, barH);
   ctx.fillStyle = '#d9922e';
@@ -630,13 +1860,13 @@ function drawRealmPanel() {
   ctx.fillStyle = canBreak ? '#d9922e' : '#c9bfae';
   ctx.fillRect(btnRect.x, btnRect.y, btnRect.w, btnRect.h);
   ctx.fillStyle = '#fff';
-  ctx.font = 'bold 18px sans-serif';
+  ctx.font = 'bold 17px sans-serif';
   ctx.fillText(canBreak ? '突破至 ' + next.name : '灵气不足', btnRect.x + btnRect.w / 2, btnRect.y + btnRect.h / 2);
 
   // 底部说明
   ctx.fillStyle = '#8a7658';
-  ctx.font = '11px sans-serif';
-  ctx.fillText('突破消耗对应灵气，设施与功法全部保留', screenW / 2, y0 + h - 12);
+  ctx.font = '10px sans-serif';
+  ctx.fillText('突破消耗对应灵气，设施与功法全部保留', screenW / 2, y0 + 226);
 }
 
 // 绘制修炼设施列表
@@ -662,29 +1892,29 @@ function drawBuildings() {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#3a2a1a';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText(b.name, left + 12, y + rowH / 2 - 10);
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(b.name, left + 10, y + rowH / 2 - 9);
 
     ctx.fillStyle = '#8a7658';
-    ctx.font = '12px sans-serif';
+    ctx.font = '11px sans-serif';
     ctx.fillText(
       '拥有 ' + owned + ' · 单个 +' + formatNum(b.baseRate) + ' · 合计 +' + formatNum(rate),
-      left + 12,
-      y + rowH / 2 + 10
+      left + 10,
+      y + rowH / 2 + 9
     );
 
-    const bw = 104;
-    const bh = Math.max(30, rowH - 24);
-    const bx = left + w - bw - 8;
+    const bw = 98;
+    const bh = Math.max(26, Math.min(32, rowH - 14));
+    const bx = left + w - bw - 6;
     const by = y + rowH / 2 - bh / 2;
     ctx.fillStyle = canBuy ? '#d9922e' : '#c9bfae';
     ctx.fillRect(bx, by, bw, bh);
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 13px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('购买', bx + bw / 2, by + bh / 2 - 7);
-    ctx.font = '12px sans-serif';
-    ctx.fillText(formatNum(cost) + ' 灵气', bx + bw / 2, by + bh / 2 + 9);
+    ctx.fillText('购买', bx + bw / 2, by + bh / 2 - 6);
+    ctx.font = '11px sans-serif';
+    ctx.fillText(formatNum(cost) + ' 灵气', bx + bw / 2, by + bh / 2 + 8);
   }
 }
 
@@ -709,33 +1939,33 @@ function drawUpgrades() {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = learned ? '#8a7658' : '#3a2a1a';
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(up.name, left + 12, y + rowH / 2 - 9);
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(up.name, left + 10, y + rowH / 2 - 8);
 
     ctx.fillStyle = '#8a7658';
     ctx.font = '11px sans-serif';
-    ctx.fillText(up.desc, left + 12, y + rowH / 2 + 9);
+    ctx.fillText(up.desc, left + 10, y + rowH / 2 + 8);
 
-    const bw = 100;
-    const bh = Math.max(26, rowH - 20);
-    const bx = left + w - bw - 8;
+    const bw = 96;
+    const bh = Math.max(22, Math.min(28, rowH - 12));
+    const bx = left + w - bw - 6;
     const by = y + rowH / 2 - bh / 2;
     if (learned) {
       ctx.fillStyle = '#b8ad96';
       ctx.fillRect(bx, by, bw, bh);
       ctx.fillStyle = '#fff';
-      ctx.font = 'bold 13px sans-serif';
+      ctx.font = 'bold 12px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('已学会', bx + bw / 2, by + bh / 2);
+      ctx.fillText('已学会', bx + bw / 2, by + bh / 2 + 0.5);
     } else {
       ctx.fillStyle = canBuy ? '#d9922e' : '#c9bfae';
       ctx.fillRect(bx, by, bw, bh);
       ctx.fillStyle = '#fff';
-      ctx.font = 'bold 13px sans-serif';
+      ctx.font = 'bold 12px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('学习', bx + bw / 2, by + bh / 2 - 6);
-      ctx.font = '11px sans-serif';
-      ctx.fillText(formatNum(up.cost) + ' 灵气', bx + bw / 2, by + bh / 2 + 8);
+      ctx.fillText('学习', bx + bw / 2, by + bh / 2 - 5);
+      ctx.font = '10px sans-serif';
+      ctx.fillText(formatNum(up.cost) + ' 灵气', bx + bw / 2, by + bh / 2 + 7);
     }
   }
 }
@@ -768,26 +1998,33 @@ function loop() {
   lastTime = now;
 
   animTime += dt;
-  tickProduction();
 
-  // 点击缩放回弹
-  if (pressScale < 1) {
-    pressScale = Math.min(1, pressScale + dt * 2.4);
-  }
-
-  drawTop();
-  drawScene(dt);
-  drawTabs();
-  if (activeTab === 'building') {
-    drawBuildings();
-    drawSummaryFooter();
-  } else if (activeTab === 'upgrade') {
-    drawUpgrades();
-    drawSummaryFooter();
+  if (page === 'home') {
+    drawHome(dt);
+  } else if (page === 'settings') {
+    drawSettings();
   } else {
-    drawRealmPanel();
+    tickProduction();
+
+    // 点击缩放回弹
+    if (pressScale < 1) {
+      pressScale = Math.min(1, pressScale + dt * 2.4);
+    }
+
+    drawTop();
+    drawScene(dt);
+    drawTabs();
+    if (activeTab === 'building') {
+      drawBuildings();
+      drawSummaryFooter();
+    } else if (activeTab === 'upgrade') {
+      drawUpgrades();
+      drawSummaryFooter();
+    } else {
+      drawRealmPanel();
+    }
+    drawFloatTexts(dt);
   }
-  drawFloatTexts(dt);
 
   raf(loop);
 }
@@ -799,35 +2036,21 @@ wx.onTouchStart(function (e) {
   const tx = t.clientX;
   const ty = t.clientY;
 
-  // 1. 重置按钮
-  if (
-    tx >= resetBtn.x &&
-    tx <= resetBtn.x + resetBtn.w &&
-    ty >= resetBtn.y - resetBtn.h / 2 &&
-    ty <= resetBtn.y + resetBtn.h / 2
-  ) {
-    wx.showModal({
-      title: '重置存档',
-      content: '确定清空所有进度重新开始吗？该操作无法撤销。',
-      confirmText: '重置',
-      confirmColor: '#e64340',
-      success: function (res) {
-        if (!res.confirm) return;
-        state = storage.resetState();
-        state.floatTexts = [];
-        activeTab = 'building';
-        for (let i = 0; i < facilityAnim.length; i++) {
-          facilityAnim[i] = 0;
-          facilityPulse[i] = 0;
-        }
-        particles = [];
-        particleAcc = 0;
-        recalc();
-        lastTick = Date.now();
-        storage.saveState(state);
-        wx.showToast({ title: '已重置', icon: 'none' });
-      }
-    });
+  // 设置页面触摸处理
+  if (page === 'settings') {
+    handleSettingsTouch(tx, ty);
+    return;
+  }
+
+  // 主页面触摸处理
+  if (page === 'home') {
+    handleHomeTouch(tx, ty);
+    return;
+  }
+
+  // 1. 设置按钮（从游戏页进入设置，主页/面容入口在设置页内）
+  if (inRect(gameSettingsBtn, tx, ty)) {
+    openSettings('game');
     return;
   }
 
@@ -858,6 +2081,8 @@ wx.onTouchStart(function (e) {
       }
       recalc();
       storage.saveState(state);
+      audio.playSfx('breakthrough');
+      vibrateShort('heavy');
       wx.showModal({
         title: '突破成功',
         content: '你已晋升「' + res.realm.name + '」，全局产量倍率提升至 ×' + res.realm.multiplier + '！',
@@ -890,6 +2115,7 @@ wx.onTouchStart(function (e) {
         life: 0.8
       });
       storage.saveState(state);
+      audio.playSfx('buy');
     } else {
       const up = config.UPGRADES[idx];
       const res = logic.buyUpgrade(state, up.id);
@@ -906,15 +2132,16 @@ wx.onTouchStart(function (e) {
         life: 0.9
       });
       storage.saveState(state);
+      audio.playSfx('buy');
     }
     return;
   }
 
   // 4. 点击仙人打坐
   const hdx = tx - scene.cx;
-  const hdy = ty - (scene.top + scene.size * 0.58);
-  const hrx = scene.size * 0.33;
-  const hry = scene.size * 0.42;
+  const hdy = ty - scene.cy;
+  const hrx = scene.size * 0.32;
+  const hry = scene.size * 0.40;
   if ((hdx * hdx) / (hrx * hrx) + (hdy * hdy) / (hry * hry) <= 1) {
     pressScale = 0.93;
     state.lingqi += stats.clickPower;
@@ -926,21 +2153,44 @@ wx.onTouchStart(function (e) {
       text: '+' + formatClickPower(stats.clickPower),
       life: 0.8
     });
-    const rf = getRealmFx();
-    for (let i = 0; i < 8; i++) {
-      spawnParticle(rf.fx, tx, ty, true);
+    if (!settings.lowFx) {
+      const rf = getRealmFx();
+      for (let i = 0; i < 8; i++) {
+        spawnParticle(rf.fx, tx, ty, true);
+      }
     }
+    audio.playSfx('click');
+    vibrateShort('light');
   }
 });
+
+// 音量滑杆拖动
+if (typeof wx.onTouchMove === 'function') {
+  wx.onTouchMove(function (e) {
+    if (page !== 'settings' || !activeSlider) return;
+    const t = e.touches[0];
+    if (!t) return;
+    updateSliderValue(activeSlider, t.clientX);
+  });
+}
+if (typeof wx.onTouchEnd === 'function') {
+  wx.onTouchEnd(function () {
+    activeSlider = null;
+  });
+}
 
 // 生命周期：切后台保存、回前台结算离线
 wx.onHide(function () {
   storage.saveState(state);
+  audio.pauseForHide();
 });
 
 wx.onShow(function () {
   recalc();
-  settleOffline();
+  audio.resumeOnShow();
+  if (page === 'game') {
+    settleOffline();
+  }
   lastTick = Date.now();
 });
 
@@ -949,8 +2199,17 @@ setInterval(function () {
   storage.saveState(state);
 }, 5000);
 
-// 启动
+// 启动时恢复已保存的自定义面容
+try {
+  const savedFace = wx.getStorageSync(FACE_KEY);
+  if (savedFace && typeof savedFace === 'string') {
+    savedFacePath = savedFace;
+    loadFacePhoto(savedFace);
+  }
+} catch (e) {}
+
+// 启动（先进入主页面，点击开始/继续后再结算离线收益并进入游戏）
 recalc();
-settleOffline();
+audio.init(settings);
 lastTick = Date.now();
 loop();
